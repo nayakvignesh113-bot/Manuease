@@ -106,4 +106,28 @@ def build(kind):
     doc.save(f'{OUT}/test_{kind}.docx')
 
 build('numeric'); build('authoryear')
+
+# Sections styled Heading 2 / subsections Heading 3 (common in real manuscripts), plus a "Figures" heading and web/software references
+def build_h2():
+    doc = Document()
+    doc.add_paragraph('Thermal stress at holes in uniform heat flow')
+    doc.add_heading('Abstract', level=1)
+    doc.add_paragraph('A hole in a plate under heat flow carries thermal stress [1].')
+    doc.add_paragraph('Keywords: thermal stress; hole; Biot number')
+    doc.add_heading('1 Introduction', level=2)
+    doc.add_paragraph('Prior work [1,2] and software [3] and a data sheet [4] are cited here.')
+    doc.add_heading('2 Method', level=2)
+    doc.add_heading('2.1 Model', level=3)
+    doc.add_paragraph('The model is described in Fig. 1.')
+    doc.add_heading('References', level=1)
+    for r in ['[1] A. L. Florence and J. N. Goodier, “Thermal stress at spherical cavities and circular holes in uniform heat flow,” J. Appl. Mech., vol. 26, pp. 293–294, 1959.',
+              '[2] J. R. Barber, Elasticity, 3rd ed. Dordrecht, Netherlands: Springer, 2010.',
+              '[3] V. Nayak Ullal, Therm-De: A Browser-Based Thermal and Structural Analysis Program, version 9 [software], 2026.',
+              '[4] Alloys International, “Titanium 6Al-4V (Grade 5) material data sheet,” 2026. [Online]. Available: https://alloysintl.com/titanium/titanium_6al-4v/ (accessed Nov. 28, 2026).']:
+        doc.add_paragraph(r)
+    doc.add_heading('Figures', level=2)
+    doc.add_picture(f'{OUT}/sem.png', width=Inches(2))
+    doc.add_paragraph('Figure 1. Model geometry.')
+    doc.save(f'{OUT}/test_h2.docx')
+build_h2()
 print('ok')

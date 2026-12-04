@@ -117,7 +117,7 @@ export function checkCompliance(state, profile, extra = {}) {
   const unitHits = [];
   for (const b of blocks) {
     if (!['body', 'abstract', 'caption-figure', 'caption-table'].includes(b.role)) continue;
-    for (const m of model(b.p).text.matchAll(/\b\d+(?:\.\d+)?(mm|cm|µm|μm|nm|km|kg|mg|MPa|GPa|kPa|Pa|kN|N|rpm|Hz|kHz|kW|W|kJ|J|min|ms|K|°C|wt\.?%|vol\.?%|mL|ml|L)\b/g)) unitHits.push(m[0]);
+    for (const m of model(b.p).text.matchAll(/\b\d+(?:\.\d+)?(mm|cm|µm|μm|nm|km|kg|mg|MPa|GPa|kPa|Pa|kN|rpm|Hz|kHz|kW|kJ|min|ms|°C|wt\.?%|vol\.?%|mL|ml)\b/g)) unitHits.push(m[0]);
   }
   if (unitHits.length) add('units', 'warn', `${unitHits.length} value(s) without a space before the unit (SI style needs one): ${[...new Set(unitHits)].slice(0, 8).join(', ')}. Not changed automatically.`);
   // equations

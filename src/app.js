@@ -305,8 +305,8 @@ function viewReferences(m) {
   const statusOf = (r) => (r.verified ? r.verified.status : 'unchecked');
   m.innerHTML = `
     <h1>References</h1>
-    <p class="lede">${R.length} references and ${C.clusters.length} in-text citations found. Checking against Crossref corrects authors, years, volumes and pages, and finds DOIs. Only the reference text is sent.</p>
-    <div class="row"><button class="btn" id="verify" ${S.verifying ? 'disabled' : ''}>Check all with Crossref</button>
+    <p class="lede">${R.length} references and ${C.clusters.length} in-text citations found. Checking against Crossref corrects authors, years, volumes and pages, and finds DOIs. Only the reference text is sent. Crossref allows about one search per second without an email (add yours in Settings to go faster), so 30 references take about a minute.</p>
+    <div class="row"><button class="btn" id="verify" ${S.verifying ? 'disabled' : ''}>${R.some((r) => r.verified && r.verified.status === 'error') ? 'Retry the ones that failed' : R.some((r) => r.verified) ? 'Check the rest with Crossref' : 'Check all with Crossref'}</button>
       <button class="btn secondary" id="bib">Download BibTeX</button><button class="btn secondary" id="ris">Download RIS</button><button class="btn secondary" id="cslj">Download CSL-JSON</button></div>
     <div class="progress" id="prog" hidden><i></i></div>
     ${C.problems.length ? `<div class="verdict bad"><h3>Citation problems</h3><ul>${C.problems.map((p) => `<li>${esc(p.text)} — ${esc(p.msg)}</li>`).join('')}</ul></div>` : ''}
@@ -341,9 +341,11 @@ async function verifyAll() {
   const cache = { get: (k) => store.get('cr:' + k, null), set: (k, v) => store.set('cr:' + k, v) };
   const cr = createCrossref({ mailto: S.settings.mailto, cache });
   let done = 0, failed = 0;
-  const queue = R.map((r, i) => i);
-  async function worker() { while (queue.length) { const i = queue.shift(); const r = R[i]; const v = await verifyReference(r, cr); if (v.status === 'error') failed++; r.verified = v; S.refOv[r.raw] = v; done++; bar.style.width = (100 * done) / R.length + '%'; } }
-  await Promise.all([worker(), worker(), worker()]);
+  const queue = R.map((r, i) => i).filter((i) => !(R[i].verified && /^(verified|matched|ambiguous|not-found|doi-not-found)/.test(R[i].verified.status)));
+  if (!queue.length) { S.verifying = false; $('#verify').disabled = false; prog.hidden = true; return toast('Every reference has already been checked.'); }
+  const total = queue.length;
+  async function worker() { while (queue.length) { const i = queue.shift(); const r = R[i]; const v = await verifyReference(r, cr); if (v.status === 'error') failed++; r.verified = v; S.refOv[r.raw] = v; done++; bar.style.width = (100 * done) / total + '%'; } }
+  await worker(); // requests are paced inside the Crossref client to respect its rate limits
   S.verifying = false; S.result = null;
   await reopen(); render();
   toast(failed ? `${failed} reference(s) could not be checked (network). The rest are done.` : 'All references checked.');

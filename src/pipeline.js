@@ -2,7 +2,7 @@
 import { loadDocx, saveDocx } from './docx.js';
 import { analyse } from './structure.js';
 import { model, replaceRange, formatRange, runProps, ATOM, bodyParagraphs } from './runs.js';
-import { parseReference, cleanDoi, yearOfItem } from './refs.js';
+import { parseReference, parseTrusted, cleanDoi, yearOfItem } from './refs.js';
 import { detectCitations, narrativeFromBefore, firstAppearanceOrder } from './citations.js';
 import { makeEngine, htmlToSegments, parseStyleInfo, segmentsText } from './csl.js';
 import { applyPage, applyStyles, applyHeadings, applyBody, applyCaptions, applyInTextRefs, applyKeywordsAbstract, applyPlacement, setRunFont, setPara, twips } from './format.js';
@@ -146,9 +146,25 @@ export async function formatManuscript(state, opts) {
   const maxLbl = Math.max(0, ...entries.map((h) => ((h.match(/csl-left-margin">([^<]*)</) || [0, ''])[1]).length));
   const hang = profile.references.hanging_cm ?? (meta['second-field-align'] ? Math.max(0.8, 0.25 * maxLbl + 0.3) : meta.hangingindent ? 1.27 : 0);
   const newRefParas = [];
-  for (const h of entries) {
+  const trusted = (i) => {
+    if (i >= state.refs.length) return true; // from Zotero/Mendeley/EndNote field data
+    const r = state.refs[i];
+    if (r.verified && r.verified.accept !== false && /^(verified|matched)/.test(r.verified.status)) return true;
+    return parseTrusted(items[i]);
+  };
+  const keptRaw = [];
+  entries.forEach((h, k) => {
+    const id = meta.entry_ids && meta.entry_ids[k] ? meta.entry_ids[k][0] : null;
+    const i = id ? Number(String(id).slice(1)) : -1;
     const html = h.replace(/\n\s*/g, '').replace(/^<div class="csl-entry">/, '').replace(/<\/div>$/, '');
-    const segs = htmlToSegments(html).filter((s) => s.text !== '');
+    let segs = htmlToSegments(html).filter((s) => s.text !== '');
+    { const t = segs.findIndex((x) => x.text.includes('\t')); if (t >= 0) { for (let j = 0; j <= t; j++) segs[j] = { ...segs[j], text: segs[j].text.replace(/^\s+/, '').replace(/\s+\t/, '\t') }; } }
+    if (i >= 0 && !trusted(i)) {
+      const lbl = (html.match(/<div class="csl-left-margin">([\s\S]*?)<\/div>/) || [])[1];
+      const raw = state.refs[i].raw.replace(/^\s*(\[\s*\d+\s*\]|\(\s*\d+\s*\)|\d+\s*[.)]|\d+\t)\s*/, '');
+      segs = lbl !== undefined ? [{ text: segmentsText(htmlToSegments(lbl)).trim() + '\t' }, { text: raw }] : [{ text: raw }];
+      keptRaw.push({ n: k + 1, raw });
+    }
     const p = mk(doc, 'w:p');
     const pPr = mk(doc, 'w:pPr'); p.appendChild(pPr);
     for (const s of segs) {
@@ -166,8 +182,9 @@ export async function formatManuscript(state, opts) {
     if (meta['second-field-align']) { const tabs = mk(doc, 'w:tabs', null, [mk(doc, 'w:tab', { 'w:val': 'left', 'w:pos': String(twips(hang)) })]); const sp = kid(pPr, 'w:spacing'); pPr.insertBefore(tabs, sp || null); }
     parent.insertBefore(p, insertBefore);
     newRefParas.push(p);
-  }
+  });
   for (const b of refParas) remove(b.p);
+  if (keptRaw.length) ctx.log('references', `${keptRaw.length} reference(s) could not be read with confidence (web pages, software, datasets or incomplete entries) and were kept exactly as you wrote them, renumbered only: ${keptRaw.map((x) => '#' + x.n).join(', ')}. Restyle these by hand, or check them with Crossref or edit their fields in step 4.`);
   ctx.log('references', `Reference list rebuilt in "${info.title}" style: ${entries.length} entries${numericTarget ? ', numbered in order of first citation' : ''}.`);
   if (uncited.length) ctx.log('references', `${uncited.length} reference(s) are never cited in the text — kept at the end of the list and flagged for you.`);
 
@@ -219,9 +236,10 @@ export async function formatManuscript(state, opts) {
 
   // ---------- compliance on the result ----------
   const compliance = checkCompliance(state, profile, { items, order, uncited, engineInfo: info, edits });
+  if (keptRaw.length) compliance.checks.unshift({ id: 'refs-kept', level: 'warn', msg: `References ${keptRaw.map((x) => x.n).join(', ')} were kept exactly as written (only renumbered), because they could not be read reliably — web pages, software, datasets, conference papers or book chapters. Restyle them by hand, or check them with Crossref or edit their fields in step 4 and format again.` });
 
   const bytes = await saveDocx(pkg);
-  return { bytes, edits, recased: ctx.recased, log: logLines, integrity, compliance, citeReport, bibliography: entries.length, uncited: uncited.map((i) => items[i]), orderedItems: order.concat(uncited).map((i) => items[i]), styleInfo: info };
+  return { keptRaw, bytes, edits, recased: ctx.recased, log: logLines, integrity, compliance, citeReport, bibliography: entries.length, uncited: uncited.map((i) => items[i]), orderedItems: order.concat(uncited).map((i) => items[i]), styleInfo: info };
 }
 
 // Remove field machinery of reference-manager citations (keep the visible result text).
