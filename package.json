@@ -1,0 +1,27 @@
+{
+  "name": "manuease",
+  "version": "1.0.0",
+  "description": "Browser-based journal manuscript formatter",
+  "scripts": {
+    "test": "python3 tests/make_fixtures.py tests/fixtures && node tests/test.mjs",
+    "build": "esbuild src/app.js --bundle --minify --format=iife --target=es2020 --outfile=dist/app.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nayakvignesh113-bot/manuease.git"
+  },
+  "bugs": {
+    "url": "https://github.com/nayakvignesh113-bot/manuease/issues"
+  },
+  "homepage": "https://github.com/nayakvignesh113-bot/manuease#readme",
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  },
+  "dependencies": {
+    "@xmldom/xmldom": "^0.9.12",
+    "citeproc": "^2.4.63",
+    "jszip": "^3.10.2"
+  },
+  "type": "module",
+  "private": true
+}

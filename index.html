@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ManuEase — format a manuscript for any journal</title>
+<meta name="description" content="Reformat a Word manuscript for a journal: references, citations, headings, captions, layout and a compliance check. Runs in your browser; your file never leaves your computer.">
+<link rel="stylesheet" href="css/app.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231B2A3A'/%3E%3Cpath d='M9 22V10l7 8 7-8v12' stroke='%23fff' stroke-width='2.4' fill='none'/%3E%3C/svg%3E">
+</head>
+<body>
+<div class="shell">
+  <aside class="rail" aria-label="Steps">
+    <div class="brand">
+      <span class="mark" aria-hidden="true">M</span>
+      <div><strong>ManuEase</strong><small>Manuscript formatter</small></div>
+    </div>
+    <ol class="steps" id="steps">
+      <li><button data-step="1"><span class="ln">1</span><span>Manuscript</span></button></li>
+      <li><button data-step="2"><span class="ln">2</span><span>Journal</span></button></li>
+      <li><button data-step="3"><span class="ln">3</span><span>Structure</span></button></li>
+      <li><button data-step="4"><span class="ln">4</span><span>References</span></button></li>
+      <li><button data-step="5"><span class="ln">5</span><span>Format and check</span></button></li>
+    </ol>
+    <p class="privacy" style="margin-top:auto">Your manuscript is processed in this browser tab. It is never uploaded. Reference checks send only reference text to Crossref.</p>
+    <button class="linkish" data-step="settings">Settings</button>
+    <p class="privacy" style="margin-top:0">Citation styles: <a href="https://citationstyles.org" target="_blank" rel="noopener">CSL project</a> (CC BY-SA 3.0). Formatting engine: <a href="https://github.com/Juris-M/citeproc-js" target="_blank" rel="noopener">citeproc-js</a> (CPAL/AGPL). <a href="https://github.com/nayakvignesh113-bot/manuease" target="_blank" rel="noopener">Source</a></p>
+  </aside>
+  <main id="main" tabindex="-1"></main>
+</div>
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="dist/app.js"></script>
+</body>
+</html>

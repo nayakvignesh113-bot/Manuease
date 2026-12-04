@@ -1,0 +1,23 @@
+// Regression test: format fixtures into several styles; fail on integrity or citation problems.
+import fs from 'fs';
+import { DOMParser, XMLSerializer } from '@xmldom/xmldom';
+import { setXmlImpl } from '../src/xml.js';
+setXmlImpl(DOMParser, XMLSerializer);
+const { openManuscript, formatManuscript } = await import('../src/pipeline.js');
+const { builtinProfiles } = await import('../src/profiles.js');
+const JSZip = (await import('jszip')).default;
+const loc = fs.readFileSync('assets/csl/locales-en-US.xml', 'utf8');
+let fail = 0;
+const cases = [['test_numeric', 'elsevier-harvard', 0], ['test_numeric', 'ieee', 7], ['test_authoryear', 'elsevier-with-titles', 1], ['test_authoryear', 'apa', 9], ['test_authoryear', 'multidisciplinary-digital-publishing-institute', 4], ['test_numeric', 'emerald-harvard', 6]];
+for (const [f, csl, pi] of cases) {
+  const st = await openManuscript(fs.readFileSync(`tests/fixtures/${f}.docx`));
+  const profile = builtinProfiles()[pi]; profile.csl = csl;
+  const r = await formatManuscript(st, { profile, styleXml: fs.readFileSync(`assets/csl/${csl}.csl`, 'utf8'), localeXml: loc });
+  const zip = await JSZip.loadAsync(r.bytes);
+  const xml = await zip.file('word/document.xml').async('string');
+  new DOMParser({ onError: (l, m) => { if (l !== 'warning') { console.log('XML', m); fail++; } } }).parseFromString(xml, 'application/xml');
+  const ok = r.integrity.ok && r.citeReport.unresolved === 0 && r.bibliography === st.refs.length;
+  console.log(ok ? 'PASS' : 'FAIL', f, '→', csl, `edits=${r.edits.length} cites=${r.citeReport.rendered} refs=${r.bibliography} eq=${r.integrity.counts.equations}`);
+  if (!ok) { fail++; console.log(JSON.stringify(r.integrity, null, 1)); }
+}
+process.exit(fail ? 1 : 0);

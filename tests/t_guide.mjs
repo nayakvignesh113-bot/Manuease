@@ -1,0 +1,3 @@
+import { extractRules } from '../src/guidelines.js';
+const t = `Abstract: A concise and factual abstract is required. The abstract should not exceed 250 words. Keywords: Immediately after the abstract, provide a maximum of 6 keywords. Highlights are mandatory for this journal. Include 3 to 5 bullet points (maximum 85 characters, including spaces, per bullet point). Use double spacing and line numbers. Manuscripts should not exceed 8000 words. Please include a Declaration of competing interest and a CRediT authorship contribution statement and a data availability statement. Use 12 pt Times New Roman. Margins of 2.5 cm. Figures should be placed at the end of the manuscript.`;
+console.log(extractRules(t).found.map(f => f.path + ' = ' + JSON.stringify(f.value)).join('\n'));
