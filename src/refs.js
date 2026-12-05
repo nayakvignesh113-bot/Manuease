@@ -74,6 +74,42 @@ export function parseDate(t) {
   return null;
 }
 
+// Physics/IOP/AIP forms with no article title:
+//   A. Name, B. Name and C. Name 2015 J. Magnes. Alloys 3 23–28      (IOP, initials first or last)
+//   A. Name, B. Name, and C. Name, J. Magnes. Alloys 3, 23 (2015).    (AIP/APS)
+const JOURNAL = "([\\p{Lu}][\\p{L}&'’-]*\\.?(?:\\s+(?:[\\p{Lu}&(][\\p{L}&()'’-]*\\.?|of|and|for|in|the|de|und))*)";
+const RE_IOP = new RegExp(`^(.+?),?\\s+\\(?((?:19|20)\\d{2})[a-z]?\\)?[.,]?\\s+${JOURNAL}\\s+(?:(\\d+)(?:\\s*\\((\\d+)\\))?[,:]?\\s+)?([A-Za-z]?\\d+(?:\\s*[-–]\\s*\\d+)?)\\s*\\.?$`, 'u');
+const RE_AIP = new RegExp(`^(.+?),\\s+${JOURNAL}\\s+(\\d+)(?:\\s*\\((\\d+)\\))?,\\s+([A-Za-z]?\\d+(?:\\s*[-–]\\s*\\d+)?)\\s+\\(((?:19|20)\\d{2})\\)\\s*\\.?$`, 'u');
+function authorsOk(seg) {
+  if (/[“"]/.test(seg)) return null;
+  const a = splitAuthors(seg);
+  if (!a.length || !a.every(Boolean)) return null;
+  const real = a.filter((x) => !x.literal);
+  return real.length ? real : null;
+}
+function parseTitleless(s, base) {
+  const t = s.replace(/\s+/g, ' ').trim();
+  let m = t.match(RE_IOP), out = null;
+  if (m) {
+    // the journal must not swallow an author list or a sentence
+    const au = authorsOk(m[1]);
+    if (au && m[3].split(/\s+/).length <= 8 && !/\b(and|et al)\b/.test(m[3].split(/\s+/)[0])) {
+      out = { ...base, type: 'article-journal', author: au, 'container-title': m[3].trim(), issued: { 'date-parts': [[Number(m[2])]] } };
+      if (m[4]) out.volume = m[4]; if (m[5]) out.issue = m[5];
+      out.page = m[6].replace(/\s*[-–]\s*/, '–');
+    }
+  }
+  if (!out && (m = t.match(RE_AIP))) {
+    const au = authorsOk(m[1]);
+    if (au && m[2].split(/\s+/).length <= 8) {
+      out = { ...base, type: 'article-journal', author: au, 'container-title': m[2].trim(), volume: m[3], page: m[5].replace(/\s*[-–]\s*/, '–'), issued: { 'date-parts': [[Number(m[6])]] } };
+      if (m[4]) out.issue = m[4];
+    }
+  }
+  if (out) { delete out.title; out._noTitle = true; }
+  return out;
+}
+
 const STD_CODE = /\b((?:ASTM|ISO|IEC|EN|DIN|BS|JIS|IS|SAE|ASME|AISI|ANSI|API|AWS|IEEE Std\.?)(?:\/(?:IEC|ASTM|ISO))?\s*[A-Z]?\d+[\w.:/-]*(?:[-–]\d+)?)\b/;
 const STD_BODIES = /(ASTM International|International Organization for Standardization|Bureau of Indian Standards|British Standards Institution|Deutsches Institut für Normung|American Society of Mechanical Engineers|SAE International|American National Standards Institute|European Committee for Standardization|IEEE)/;
 function parseStandard(s, base) {
@@ -180,6 +216,8 @@ export function parseReference(raw0) {
   s = s.replace(/\s*(https?:\/\/(dx\.)?doi\.org\/\S+|doi:\s*\S+|DOI:?\s*10\.\S+|https?:\/\/\S+)\s*\.?/gi, ' ').replace(/\s+/g, ' ').trim();
   const y = yearOf(s);
   if (y) { out.issued = { 'date-parts': [[y.year]] }; if (y.suffix) out['year-suffix'] = y.suffix; }
+  const tl = parseTitleless(s, out);
+  if (tl) return { raw, label, csl: tl, confidence: 0.7, notes: ['no article title in the original'] };
   const std = parseStandard(s, out);
   if (std) return { raw, label, csl: std, confidence: 0.8, notes };
   let authorsSeg = '', rest = s;
@@ -386,15 +424,26 @@ export async function verifyReference(ref, cr) {
     const q = ref.raw.replace(LABEL_RE, '');
     const items = await cr.search(q, 3);
     let best = null, bestScore = 0;
+    const noTitle = !p.title;
     for (const w of items) {
       const c = crossrefToCsl(w);
       let s = 0;
-      if (p.title && c.title) s += similarity(p.title, c.title) * 2; else s += similarity(q, (c.title || '') + ' ' + (c['container-title'] || '')) * 1.5;
       const py = yearOfItem(p), cy = yearOfItem(c);
-      if (py && cy) s += py === cy ? 0.5 : -0.5;
       const pf = firstFamily(p), cf = firstFamily(c);
-      if (pf && cf) s += pf === cf ? 0.5 : -0.3;
-      if (p.volume && c.volume) s += String(p.volume) === String(c.volume) ? 0.3 : -0.2;
+      if (noTitle) {
+        // title-less reference: judge by author, year, volume, first page and journal
+        const firstPage = (x) => String(x || '').split(/[–-]/)[0].replace(/^[A-Za-z]/, '');
+        if (py && cy) s += py === cy ? 0.8 : -0.8;
+        if (pf && cf) s += pf === cf ? 0.8 : -0.6;
+        if (p.volume && c.volume) s += String(p.volume) === String(c.volume) ? 0.8 : -0.6;
+        if (p.page && c.page) s += firstPage(p.page) === firstPage(c.page) ? 0.8 : -0.4;
+        if (p['container-title']) s += 0.4 * Math.max(similarity(p['container-title'], c['container-title-short'] || ''), similarity(p['container-title'], c['container-title'] || ''), normTitle(c['container-title-short'] || '') === normTitle(p['container-title']) ? 1 : 0);
+      } else {
+        s += similarity(p.title, c.title || '') * 2;
+        if (py && cy) s += py === cy ? 0.5 : -0.5;
+        if (pf && cf) s += pf === cf ? 0.5 : -0.3;
+        if (p.volume && c.volume) s += String(p.volume) === String(c.volume) ? 0.3 : -0.2;
+      }
       if (s > bestScore) { bestScore = s; best = c; }
     }
     if (best && bestScore >= 2.2) { const issues = compareItems(p, best); return { status: issues.length ? 'matched-with-changes' : 'matched', csl: best, issues, via: 'search', score: bestScore }; }
