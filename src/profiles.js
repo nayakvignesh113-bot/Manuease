@@ -23,6 +23,7 @@ export const BASE = {
   requiredSections: [],
   figurePlacement: 'inline', tablePlacement: 'inline',
   removeFieldCodes: true,
+  repairEquationMarkup: false,
   csl: 'elsevier-with-titles',
 };
 

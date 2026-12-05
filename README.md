@@ -6,9 +6,10 @@ Load a `.docx`, choose a journal, and get back a new `.docx` plus a report. Your
 
 ## What it does
 
-- **References.** Reads typed reference lists in any common format, and Zotero, Mendeley and EndNote citation fields. Checks each reference against Crossref (DOI lookup or bibliographic search) and shows every correction it would make, for example `volume 450 → 452`. Rebuilds the list in the journal's citation style using [citeproc-js](https://github.com/Juris-M/citeproc-js) and the [CSL style repository](https://github.com/citation-style-language/styles) (about 10,800 journals and styles).
+- **References.** Reads typed reference lists in any common format, and Zotero, Mendeley and EndNote citation fields. Checks each reference against Crossref (DOI lookup or bibliographic search, paced to Crossref's rate limits) and DataCite (dataset and software DOIs) and shows every correction it would make, for example `volume 450 → 452`. Reads journal articles, books, chapters, conference papers, theses, standards and web pages. A reference is re-rendered only when it was read completely and the citation style keeps its title, year and web address; otherwise it is kept exactly as written, renumbered, and flagged. Rebuilds the list in the journal's citation style using [citeproc-js](https://github.com/Juris-M/citeproc-js) and the [CSL style repository](https://github.com/citation-style-language/styles) (about 10,800 journals and styles).
 - **In-text citations.** Converts between numbered (`[1]`, `[2,3]`, `[4–6]`, superscript) and author–year (`(Smith et al., 2020)`, `Smith et al. (2020)`) forms. Renumbers by first appearance. Flags citations that point to missing references, uncited references, ambiguous author–year citations, and text such as “Smith et al. [7]” where reference 7 is not by Smith.
 - **Layout.** Page size, margins, font, line spacing, line numbers, page numbers. Heading numbering (1 / 1.1, I / A, none) and case. Figure and table caption labels (“Fig. 1.” or “Figure 1:”, “TABLE I”), in-text figure and table references, keyword separators. Optionally moves figures and tables to the end.
+- **Blind review.** Optionally produces an anonymised manuscript and a separate title page. Author lines, affiliations, acknowledgements, author contributions, funding and competing-interest sections move to the title page. File properties and tracked-change/comment authors are cleared. Self-referencing wording ("our previous work"), author names, institution names and grant numbers left in the text are flagged, not reworded.
 - **Journal checks.** Abstract and keyword limits, structured abstract headings, highlights (count and character limit), word, figure, table and reference limits, required sections (competing interest, CRediT, data availability and others), figure and table numbering gaps, figures never cited or cited out of order, and values written without a space before the unit.
 - **Integrity proof.** Every text change goes through one logged function. After formatting, ManuEase checks, paragraph by paragraph, that every letter and digit outside the logged edits is unchanged, including subscripts. It also checks that the number of equations, images, tables and symbol characters is the same. Equations (OMML), images, OLE objects and Symbol-font characters are never edited. If a change would touch one, it is skipped and reported.
 
@@ -39,14 +40,18 @@ Development:
 ```
 npm ci
 npm run build   # bundles src/ into dist/app.js
-npm test        # builds test manuscripts and formats them into six styles; fails on any integrity or citation error
+npm test        # builds test manuscripts and formats them into seven style/fixture combinations; fails on any integrity or citation error
+npm run score   # scores every .docx in tests/corpus/ (git-ignored, for your own manuscripts)
 ```
+
+`npm run score` prints, per manuscript and style: paragraphs, headings, figures, tables, equations, references, references kept as written, citations, unresolved citations, citation problems, skipped edits, integrity, and blind-review flags. Keep real manuscripts in `tests/corpus/`; that folder is never committed.
 
 `dist/app.js` is committed so that Pages can serve it without a build step. The workflow checks that it matches `src/`.
 
 ## Limits worth knowing
 
 - Supports `.docx` only. Save `.doc` or `.odt` files as `.docx` first.
+- Phone document viewers often show equation brackets as empty, even for the original file. Check equations in Word. An optional "repair equation markup" setting removes an empty bracket-separator setting that some files carry; it has no visible effect in Word.
 - Word cross-reference fields (REF, SEQ) are left untouched, because Word would overwrite edits to them on the next field update. They are listed in the report.
 - Detection of the reference list and headings is heuristic. Check step 3 (Structure) before formatting a manuscript you have not tested before.
 - ManuEase does not write missing sections, shorten text or rewrite language.

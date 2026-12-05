@@ -16,6 +16,7 @@ export const BACK_HEADS = [
   ['supplementary', /^(supplementary (materials?|data|information)|appendix [a-z]\. supplementary.*|supporting information)$/i],
   ['appendix', /^(appendix|appendices)(\s+[A-Z0-9]+)?(\s*[.:]\s*.*)?$/i], ['declarations', /^declarations$/i],
   ['references', /^(references?( cited)?|bibliography|literature cited|works cited|reference list)$/i],
+  ['figures', /^(figures?|figure captions|figure legends|list of figures|tables?|list of tables|tables and figures|figures and tables)$/i],
 ];
 const SECTION_WORDS = /^(introduction|background|literature review|materials?( and methods?)?|methods?|methodology|experimental( details| procedure| setup| work)?|experiments?|results?( and discussions?)?|discussions?|conclusions?|concluding remarks|summary|theory|model(l)?ing|numerical (model|simulation)|simulation|analysis|future (work|scope))$/i;
 export const CAPTION_FIG = /^(Fig(?:ure)?s?\.?|FIG\.?|FIGURE)\s*((\d+)|([IVXLC]+))([a-z]?)\b\s*[.:\-–—|]?\s*/;
@@ -136,6 +137,14 @@ export function analyse(pkg) {
   // Inline "Abstract:" paragraph followed by more abstract paragraphs until keywords/heading
   // Unresolved bold headings (-1): infer level from numbering context
   for (const b of blocks) if (b.role === 'heading' && b.level === -1) b.level = 2;
+  // Normalise section levels: author numbering (1, 2.1, 3.2.1) wins; otherwise shift style levels so the top level is 1
+  const secs = blocks.filter((b) => b.role === 'heading' && b.headKind === 'section');
+  const styleLv = secs.filter((b) => !(b.num && b.num.depth && b.num.scheme === 'arabic')).map((b) => b.level);
+  const minL = styleLv.length ? Math.min(...styleLv) : 1;
+  for (const b of secs) {
+    if (b.num && b.num.depth && (b.num.scheme === 'arabic' || b.num.scheme === 'appendix')) b.level = b.num.depth;
+    else b.level = Math.max(1, b.level - minL + 1);
+  }
   // Bibliography without a heading: Zotero/Mendeley bibliography field
   const bib = detectBibField(blocks);
   if (bib.length) for (const b of bib) if (b.role !== 'heading') b.role = 'reference';

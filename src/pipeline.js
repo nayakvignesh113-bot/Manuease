@@ -2,12 +2,13 @@
 import { loadDocx, saveDocx } from './docx.js';
 import { analyse } from './structure.js';
 import { model, replaceRange, formatRange, runProps, ATOM, bodyParagraphs } from './runs.js';
-import { parseReference, cleanDoi, yearOfItem } from './refs.js';
+import { parseReference, parseTrusted, cleanDoi, yearOfItem } from './refs.js';
 import { detectCitations, narrativeFromBefore, firstAppearanceOrder } from './citations.js';
 import { makeEngine, htmlToSegments, parseStyleInfo, segmentsText } from './csl.js';
 import { applyPage, applyStyles, applyHeadings, applyBody, applyCaptions, applyInTextRefs, applyKeywordsAbstract, applyPlacement, setRunFont, setPara, twips } from './format.js';
 import { all, kids, kid, mk, remove } from './xml.js';
 import { checkCompliance } from './compliance.js';
+import { planBlind, makeBlind } from './blind.js';
 
 const STRUCT_TAGS = ['m:oMath', 'm:oMathPara', 'w:drawing', 'w:pict', 'w:object', 'w:tbl', 'w:tr', 'w:tc', 'w:sym', 'w:footnoteReference', 'w:endnoteReference', 'w:sectPr'];
 
@@ -146,9 +147,37 @@ export async function formatManuscript(state, opts) {
   const maxLbl = Math.max(0, ...entries.map((h) => ((h.match(/csl-left-margin">([^<]*)</) || [0, ''])[1]).length));
   const hang = profile.references.hanging_cm ?? (meta['second-field-align'] ? Math.max(0.8, 0.25 * maxLbl + 0.3) : meta.hangingindent ? 1.27 : 0);
   const newRefParas = [];
-  for (const h of entries) {
+  const trusted = (i) => {
+    if (i >= state.refs.length) return true; // from Zotero/Mendeley/EndNote field data
+    const r = state.refs[i];
+    if (r.verified && r.verified.accept !== false && /^(verified|matched)/.test(r.verified.status)) return true;
+    return parseTrusted(items[i]);
+  };
+  const keptRaw = [];
+  entries.forEach((h, k) => {
+    const id = meta.entry_ids && meta.entry_ids[k] ? meta.entry_ids[k][0] : null;
+    const i = id ? Number(String(id).slice(1)) : -1;
     const html = h.replace(/\n\s*/g, '').replace(/^<div class="csl-entry">/, '').replace(/<\/div>$/, '');
-    const segs = htmlToSegments(html).filter((s) => s.text !== '');
+    let segs = htmlToSegments(html).filter((s) => s.text !== '');
+    { const t = segs.findIndex((x) => x.text.includes('\t')); if (t >= 0) { for (let j = 0; j <= t; j++) segs[j] = { ...segs[j], text: segs[j].text.replace(/^\s+/, '').replace(/\s+\t/, '\t') }; } }
+    // tidy punctuation artefacts some CSL styles produce with missing fields (". ," / " ,")
+    segs = segs.map((x) => ({ ...x, text: x.text.replace(/\.\s*,\s*/g, '. ').replace(/\s+,/g, ',').replace(/\s{2,}/g, ' ') }));
+    // completeness guard: if the style dropped the title, year or (for web sources) the URL, keep the author's text instead
+    let dropped = null;
+    if (i >= 0 && i < state.refs.length && trusted(i)) {
+      const txt = segmentsText(segs).toLowerCase();
+      const it = items[i];
+      const tw = (it.title || '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 3);
+      if (tw.length && tw.filter((w) => txt.includes(w)).length / tw.length < 0.6) dropped = 'title';
+      else if (yearOfItem(it) && !txt.includes(String(yearOfItem(it)))) dropped = 'year';
+      else if (it.URL && ['webpage', 'document'].includes(it.type) && !txt.includes(it.URL.toLowerCase().slice(0, 30))) dropped = 'web address';
+    }
+    if (i >= 0 && (!trusted(i) || dropped)) {
+      const lbl = (html.match(/<div class="csl-left-margin">([\s\S]*?)<\/div>/) || [])[1];
+      const raw = state.refs[i].raw.replace(/^\s*(\[\s*\d+\s*\]|\(\s*\d+\s*\)|\d+\s*[.)]|\d+\t)\s*/, '');
+      segs = lbl !== undefined ? [{ text: segmentsText(htmlToSegments(lbl)).trim() + '\t' }, { text: raw }] : [{ text: raw }];
+      keptRaw.push({ n: k + 1, raw, why: dropped ? `this citation style leaves out the ${dropped}` : 'could not be read reliably' });
+    }
     const p = mk(doc, 'w:p');
     const pPr = mk(doc, 'w:pPr'); p.appendChild(pPr);
     for (const s of segs) {
@@ -166,8 +195,9 @@ export async function formatManuscript(state, opts) {
     if (meta['second-field-align']) { const tabs = mk(doc, 'w:tabs', null, [mk(doc, 'w:tab', { 'w:val': 'left', 'w:pos': String(twips(hang)) })]); const sp = kid(pPr, 'w:spacing'); pPr.insertBefore(tabs, sp || null); }
     parent.insertBefore(p, insertBefore);
     newRefParas.push(p);
-  }
+  });
   for (const b of refParas) remove(b.p);
+  if (keptRaw.length) ctx.log('references', `${keptRaw.length} reference(s) kept exactly as you wrote them, renumbered only: ${keptRaw.map((x) => `#${x.n} (${x.why})`).join('; ')}. Restyle these by hand, or check them with Crossref or edit their fields in step 4.`);
   ctx.log('references', `Reference list rebuilt in "${info.title}" style: ${entries.length} entries${numericTarget ? ', numbered in order of first citation' : ''}.`);
   if (uncited.length) ctx.log('references', `${uncited.length} reference(s) are never cited in the text — kept at the end of the list and flagged for you.`);
 
@@ -177,6 +207,18 @@ export async function formatManuscript(state, opts) {
     if (n) ctx.log('fields', `Converted ${n} reference-manager field(s) (Zotero/Mendeley/EndNote) to plain text.`);
   }
   repairFields(pkg, ctx);
+
+  // ---------- optional equation markup repair ----------
+  if (profile.repairEquationMarkup) {
+    let n = 0;
+    for (const d of all(pkg.body, 'm:d')) {
+      const dPr = kid(d, 'm:dPr'); if (!dPr) continue;
+      const sep = kid(dPr, 'm:sepChr');
+      // An empty separator is meaningless when the bracket holds one element; some viewers then drop the bracket's contents.
+      if (sep && (sep.getAttribute('m:val') || '') === '' && kids(d, 'm:e').length === 1) { remove(sep); n++; }
+    }
+    if (n) ctx.log('equations', `Equation markup repair: removed an empty separator setting from ${n} bracket(s). This has no visible effect in Word; it lets some phone and web viewers show the bracket contents.`);
+  }
 
   // ---------- formatting ----------
   applyPage(ctx);
@@ -219,9 +261,12 @@ export async function formatManuscript(state, opts) {
 
   // ---------- compliance on the result ----------
   const compliance = checkCompliance(state, profile, { items, order, uncited, engineInfo: info, edits });
+  if (keptRaw.length) compliance.checks.unshift({ id: 'refs-kept', level: 'warn', msg: `References kept exactly as written (only renumbered) — restyle by hand, or check with Crossref / edit their fields in step 4 and format again: ${keptRaw.map((x) => `#${x.n} (${x.why})`).join('; ')}.` });
 
+  const blindPlan = opts.blind ? planBlind(blocks, pkg.body) : null;
   const bytes = await saveDocx(pkg);
-  return { bytes, edits, recased: ctx.recased, log: logLines, integrity, compliance, citeReport, bibliography: entries.length, uncited: uncited.map((i) => items[i]), orderedItems: order.concat(uncited).map((i) => items[i]), styleInfo: info };
+  const blind = blindPlan ? await makeBlind(bytes, blindPlan) : null;
+  return { blind, keptRaw, bytes, edits, recased: ctx.recased, log: logLines, integrity, compliance, citeReport, bibliography: entries.length, uncited: uncited.map((i) => items[i]), orderedItems: order.concat(uncited).map((i) => items[i]), styleInfo: info };
 }
 
 // Remove field machinery of reference-manager citations (keep the visible result text).

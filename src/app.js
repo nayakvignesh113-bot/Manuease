@@ -212,6 +212,7 @@ function renderProfile() {
         ${field('body.align', 'Alignment', 'select', [['justify', 'Justified'], ['left', 'Left']])}${field('body.firstLineIndent_cm', 'First-line indent (cm)', 'number')}
         ${field('figurePlacement', 'Figures', 'select', [['inline', 'In the text'], ['end', 'At the end']])}${field('tablePlacement', 'Tables', 'select', [['inline', 'In the text'], ['end', 'At the end']])}
         ${field('removeFieldCodes', 'Convert Zotero/Mendeley/EndNote fields to plain text', 'bool')}
+        ${field('repairEquationMarkup', 'Repair equation markup that some viewers show as empty brackets', 'bool')}
       </div></details>
       <details><summary>Headings and captions</summary>
         ${[0, 1, 2].map(H).join('')}
@@ -305,8 +306,8 @@ function viewReferences(m) {
   const statusOf = (r) => (r.verified ? r.verified.status : 'unchecked');
   m.innerHTML = `
     <h1>References</h1>
-    <p class="lede">${R.length} references and ${C.clusters.length} in-text citations found. Checking against Crossref corrects authors, years, volumes and pages, and finds DOIs. Only the reference text is sent.</p>
-    <div class="row"><button class="btn" id="verify" ${S.verifying ? 'disabled' : ''}>Check all with Crossref</button>
+    <p class="lede">${R.length} references and ${C.clusters.length} in-text citations found. Checking against Crossref corrects authors, years, volumes and pages, and finds DOIs. Only the reference text is sent. Crossref allows about one search per second without an email (add yours in Settings to go faster), so 30 references take about a minute.</p>
+    <div class="row"><button class="btn" id="verify" ${S.verifying ? 'disabled' : ''}>${R.some((r) => r.verified && r.verified.status === 'error') ? 'Retry the ones that failed' : R.some((r) => r.verified) ? 'Check the rest with Crossref' : 'Check all with Crossref'}</button>
       <button class="btn secondary" id="bib">Download BibTeX</button><button class="btn secondary" id="ris">Download RIS</button><button class="btn secondary" id="cslj">Download CSL-JSON</button></div>
     <div class="progress" id="prog" hidden><i></i></div>
     ${C.problems.length ? `<div class="verdict bad"><h3>Citation problems</h3><ul>${C.problems.map((p) => `<li>${esc(p.text)} — ${esc(p.msg)}</li>`).join('')}</ul></div>` : ''}
@@ -341,9 +342,11 @@ async function verifyAll() {
   const cache = { get: (k) => store.get('cr:' + k, null), set: (k, v) => store.set('cr:' + k, v) };
   const cr = createCrossref({ mailto: S.settings.mailto, cache });
   let done = 0, failed = 0;
-  const queue = R.map((r, i) => i);
-  async function worker() { while (queue.length) { const i = queue.shift(); const r = R[i]; const v = await verifyReference(r, cr); if (v.status === 'error') failed++; r.verified = v; S.refOv[r.raw] = v; done++; bar.style.width = (100 * done) / R.length + '%'; } }
-  await Promise.all([worker(), worker(), worker()]);
+  const queue = R.map((r, i) => i).filter((i) => !(R[i].verified && /^(verified|matched|ambiguous|not-found|doi-not-found)/.test(R[i].verified.status)));
+  if (!queue.length) { S.verifying = false; $('#verify').disabled = false; prog.hidden = true; return toast('Every reference has already been checked.'); }
+  const total = queue.length;
+  async function worker() { while (queue.length) { const i = queue.shift(); const r = R[i]; const v = await verifyReference(r, cr); if (v.status === 'error') failed++; r.verified = v; S.refOv[r.raw] = v; done++; bar.style.width = (100 * done) / total + '%'; } }
+  await worker(); // requests are paced inside the Crossref client to respect its rate limits
   S.verifying = false; S.result = null;
   await reopen(); render();
   toast(failed ? `${failed} reference(s) could not be checked (network). The rest are done.` : 'All references checked.');
@@ -356,9 +359,11 @@ function viewFormat(m) {
   m.innerHTML = `
     <h1>Format and check</h1>
     <p class="lede">Formats <strong>${esc(S.file.name)}</strong> for <strong>${esc(S.profile.name)}</strong>. You get a new file; the original stays as it is.</p>
+    <label class="check" style="margin:6px 0 12px"><input type="checkbox" id="blindOpt" ${S.blindOpt ? 'checked' : ''}> Also make a blind-review version: an anonymised manuscript and a separate title page</label>
     <div class="row"><button class="btn" id="run">Format manuscript</button></div>
     <div id="out"></div>`;
   $('#run').onclick = runFormat;
+  $('#blindOpt').onchange = (e) => { S.blindOpt = e.target.checked; };
   if (S.result) renderResult();
 }
 async function runFormat() {
@@ -367,7 +372,7 @@ async function runFormat() {
     const [styleXml, loc] = await Promise.all([getStyle(S.profile.csl), getLocale()]);
     const st = applyOverrides(await openManuscript(S.file.buf.slice(0)));
     const refItems = st.refs.map((r) => JSON.parse(JSON.stringify(refCsl(r)))).concat(st.cit.newRefs.map((r) => JSON.parse(JSON.stringify(r.csl))));
-    const res = await formatManuscript(st, { profile: S.profile, styleXml, localeXml: loc, refItems });
+    const res = await formatManuscript(st, { profile: S.profile, styleXml, localeXml: loc, refItems, blind: !!S.blindOpt });
     S.result = res; S.resultState = st;
     renderResult();
   } catch (e) { console.error(e); out.innerHTML = `<div class="verdict bad"><h3>Formatting stopped</h3><p>${esc(e.message)}</p></div>`; }
@@ -385,6 +390,10 @@ function renderResult() {
       <p>${I.ok ? `Every letter and digit of ${I.checkedChars.toLocaleString()} characters outside the listed edits is unchanged. ${I.counts.equations} equation(s), ${I.counts.images} image(s), ${I.counts.tables} table(s) and ${I.counts.symbols} symbol character(s) are all still in place.` : `The text check found differences that are not in the change list: ${esc(JSON.stringify(I.blockIssues.slice(0, 3)))} ${esc(I.structural.join('; '))}. Please compare these paragraphs with your original before submitting.`}</p>
     </div>
     <div class="row"><button class="btn" id="dlDocx">Download formatted .docx</button><button class="btn secondary" id="dlRep">Download report</button><button class="btn secondary" id="dlBib">References as BibTeX</button></div>
+    ${R.blind ? `<h2>Blind-review version</h2>
+      <div class="row"><button class="btn" id="dlAnon">Download anonymised manuscript</button><button class="btn secondary" id="dlTitle">Download title page</button></div>
+      <p>Moved to the title page: ${R.blind.report.moved.length} paragraph(s) (author list, affiliations, acknowledgements, author contributions, funding, competing interests). ${R.blind.report.metadata.map(esc).join('; ') || 'No identifying file properties found.'}</p>
+      ${R.blind.report.flags.length ? `<div class="verdict bad"><h3>Check these before submitting (${R.blind.report.flags.length})</h3><p>These may still identify you. They are not changed automatically, because rewording is your decision.</p><ul>${R.blind.report.flags.slice(0, 60).map((f) => `<li><span class="muted">${f.para ? '¶' + f.para : ''} ${esc(f.kind)}:</span> ${esc(f.text)}</li>`).join('')}</ul></div>` : '<p>No self-referencing wording, author names or institution names found in the remaining text.</p>'}` : ''}
     <h2>Journal requirements</h2>
     <p class="muted">${fails} to fix, ${warns} to review. ManuEase does not write missing sections or cut text for you.</p>
     <ul class="checks">${checks.map((c) => `<li><span><span class="badge b-${c.level}">${c.level === 'pass' ? 'OK' : c.level === 'fail' ? 'Fix' : c.level === 'warn' ? 'Review' : 'Note'}</span></span><span>${esc(c.msg)}</span></li>`).join('')}</ul>
@@ -396,6 +405,11 @@ function renderResult() {
   $('#dlDocx').onclick = () => download(`${baseName()} - ${S.profile.name.replace(/[^\w\s-]+/g, '').trim()}.docx`, new Blob([R.bytes], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }));
   $('#dlRep').onclick = () => download(`${baseName()} - ManuEase report.html`, reportHtml(), 'text/html');
   $('#dlBib').onclick = () => download(baseName() + '.bib', toBibTeX(R.orderedItems), 'text/plain');
+  if (R.blind) {
+    const t = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    $('#dlAnon').onclick = () => download(`${baseName()} - anonymised.docx`, new Blob([R.blind.anon], { type: t }));
+    $('#dlTitle').onclick = () => download(`${baseName()} - title page.docx`, new Blob([R.blind.titlePage], { type: t }));
+  }
 }
 function reportHtml() {
   const R = S.result, P = S.profile, I = R.integrity;

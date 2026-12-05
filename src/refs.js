@@ -66,6 +66,100 @@ function yearOf(s) {
   return null;
 }
 
+const MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+export function parseDate(t) {
+  let m = t.match(/([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s+(\d{4})/); if (m && MONTHS[m[1].toLowerCase()]) return [Number(m[3]), MONTHS[m[1].toLowerCase()], Number(m[2])];
+  m = t.match(/(\d{1,2})\s+([A-Za-z]{3})[a-z]*\.?\s+(\d{4})/); if (m && MONTHS[m[2].toLowerCase()]) return [Number(m[3]), MONTHS[m[2].toLowerCase()], Number(m[1])];
+  m = t.match(/(\d{4})-(\d{2})-(\d{2})/); if (m) return [Number(m[1]), Number(m[2]), Number(m[3])];
+  return null;
+}
+
+const STD_CODE = /\b((?:ASTM|ISO|IEC|EN|DIN|BS|JIS|IS|SAE|ASME|AISI|ANSI|API|AWS|IEEE Std\.?)(?:\/(?:IEC|ASTM|ISO))?\s*[A-Z]?\d+[\w.:/-]*(?:[-–]\d+)?)\b/;
+const STD_BODIES = /(ASTM International|International Organization for Standardization|Bureau of Indian Standards|British Standards Institution|Deutsches Institut für Normung|American Society of Mechanical Engineers|SAE International|American National Standards Institute|European Committee for Standardization|IEEE)/;
+function parseStandard(s, base) {
+  const code = s.match(STD_CODE);
+  if (!code || !/\b(standard|specification|method|practice|test|guide|code|ISO|ASTM)\b/i.test(s)) return null;
+  if (!/^(\[?\d+\]?\s*)?(ASTM|ISO|IEC|EN |DIN|BS |JIS|IS |SAE|ASME|ANSI|API|AWS|IEEE Std|Standard|Bureau|International Organization)/i.test(s) && !/Standard Test Method|Standard Practice|Standard Specification/i.test(s)) return null;
+  const out = { type: 'standard', number: code[1].replace(/:$/, '') };
+  if (base.issued) out.issued = base.issued;
+  if (base.URL) out.URL = base.URL;
+  if (base.accessed) out.accessed = base.accessed;
+  const body = s.match(STD_BODIES);
+  if (body) { out.publisher = body[1]; out.author = [{ literal: body[1] }]; }
+  // title: the longest chunk that is not the code, body, place or year
+  const chunks = s.replace(code[0], '|').replace(body ? body[0] : '\u0000', '|').split(/\s*[|,.;]\s+|\s*\|\s*/).map((x) => x.replace(/^[\s|,.:;–-]+|[\s|,.:;–-]+$/g, '')).filter((x) => x && !/^\(?\d{4}\)?$/.test(x));
+  const t = chunks.filter((x) => x.split(/\s+/).length >= 3).sort((a, b) => b.length - a.length)[0];
+  if (t) out.title = t.replace(/\s*—\s*/g, ' — ');
+  const place = s.match(/(West Conshohocken(?:, PA)?(?:, USA)?|Geneva(?:, Switzerland)?|New Delhi(?:, India)?|London(?:, UK)?|Berlin(?:, Germany)?|New York(?:, NY)?(?:, USA)?|Warrendale(?:, PA)?)/);
+  if (place) out['publisher-place'] = place[1];
+  return out;
+}
+function parseNames(seg) { return splitAuthors(seg).filter(Boolean).filter((a) => !a.literal); }
+function stripPlaces(container) {
+  // "Proc. X Conf., Phoenix, AZ, USA" -> container + event-place
+  const parts = container.split(/,\s+/);
+  let k = parts.length;
+  while (k > 1 && /^[\p{Lu}][\p{L}. -]{1,30}$/u.test(parts[k - 1]) && !/(conf|proc|symp|congr|workshop|meeting|division|session|vol)/i.test(parts[k - 1]) && parts[k - 1].split(/\s+/).length <= 3) k--;
+  return { container: parts.slice(0, k).join(', '), place: parts.slice(k).join(', ') || null };
+}
+function parseChapterOrConference(rest, base) {
+  const r = rest.replace(/^\s*[.,]?\s*/, '');
+  if (!/^in:?\s/i.test(r)) return null;
+  const body = r.replace(/^in:?\s+/i, '');
+  const out = { ...base };
+  let m;
+  // IEEE chapter: in Book Title (Series, vol. N), A. B. Ed and C. Ed, Eds. Place: Publisher, Year, pp. x–y.
+  if ((m = body.match(/^(.+?),\s+((?:(?:[\p{Lu}]\.\s?)+[\p{Lu}][\p{L}'’-]+(?:,\s+|,?\s+and\s+)?)+),\s+Eds?\.\s+([^:]{2,60}):\s*([^,]+),\s*(\d{4})(?:,\s*pp?\.\s*([\d]+\s*[–-]\s*[\d]+))?/u))) {
+    out.type = 'chapter';
+    let book = m[1].trim();
+    const ser = book.match(/\s*\(([^()]+?)(?:,\s*vol\.\s*(\d+))?\)\s*$/);
+    if (ser) { out['collection-title'] = ser[1]; if (ser[2]) out['collection-number'] = ser[2]; book = book.slice(0, ser.index); }
+    out['container-title'] = book; out.editor = parseNames(m[2]); out['publisher-place'] = m[3].trim(); out.publisher = m[4].trim();
+    if (m[6]) out.page = m[6].replace(/\s*[-–]\s*/, '–');
+    return out;
+  }
+  // Elsevier/Harvard chapter: in: Totten, G.E. (Ed.), Book Title. Publisher, Place, pp. x–y.
+  if ((m = body.match(/^(.+?)\s*\((?:Eds?|eds?)\.?\),?\s*(.+?)\.\s+([^,]+),\s*([^,]+?),\s*pp?\.\s*(\d+\s*[–-]\s*\d+)/))) {
+    out.type = 'chapter'; out.editor = parseNames(m[1]); out['container-title'] = m[2].trim(); out.publisher = m[3].trim(); out['publisher-place'] = m[4].trim(); out.page = m[5].replace(/\s*[-–]\s*/, '–');
+    return out;
+  }
+  // Conference paper: in Proc. ..., Place, Year, pp. x–y   |   In: Proceedings of ..., Place, pp. x–y.
+  if (/\b(proc\.?|proceedings|conference|conf\.|symposium|symp\.|congress|congr\.|workshop|meeting|trans\.)/i.test(body)) {
+    out.type = 'paper-conference';
+    const pg = body.match(/pp?\.\s*(\d+)\s*[–-]\s*(\d+)/);
+    if (pg) out.page = `${pg[1]}–${pg[2]}`;
+    let c = body.replace(/,?\s*pp?\.\s*\d+\s*[–-]\s*\d+.*$/, '').replace(/,?\s*\(?\d{4}\)?\s*\.?\s*$/, '').replace(/[.,]\s*$/, '');
+    const sp = stripPlaces(c);
+    out['container-title'] = sp.container; if (sp.place) out['event-place'] = sp.place;
+    return out;
+  }
+  return null;
+}
+function parseThesis(rest, base) {
+  const m = rest.match(/((?:Ph\.?\s?D\.?|Doctoral|M\.?\s?Tech\.?|M\.?\s?S\.?|M\.?\s?E\.?|Master['’]?s?|M\.?\s?Sc\.?|B\.?\s?Tech\.?)\s*(?:thesis|dissertation)|(?:thesis|dissertation)\s*\((?:Ph\.?D|M\.?Tech|Master)[^)]*\))/i);
+  if (!m) return null;
+  const out = { ...base, type: 'thesis', genre: m[1].replace(/\s+/g, ' ') };
+  const after = rest.slice(m.index + m[0].length).replace(/^[\s.,]+/, '').replace(/,?\s*\(?\d{4}\)?\s*\.?\s*$/, '');
+  const parts = after.split(/,\s+/).map((x) => x.replace(/\.$/, '').trim()).filter(Boolean).filter((x) => !/^(dept|department|school|faculty)\b/i.test(x));
+  if (parts.length) { out.publisher = parts[0]; if (parts.length > 1) out['publisher-place'] = parts.slice(1).join(', '); }
+  delete out['container-title'];
+  return out;
+}
+
+/** Is a parsed reference complete enough to re-render safely? Otherwise its original text is kept. */
+export function parseTrusted(csl) {
+  if (csl.type === 'standard') return !!(csl.number && csl.title && csl.publisher && csl.issued);
+  const hasAuthor = (csl.author || []).length > 0;
+  if (!hasAuthor || !csl.title || !csl.issued) return false;
+  if (csl.type === 'article-journal') return !!(csl['container-title'] && (csl.volume || csl.page));
+  if (csl.type === 'book') return !!csl.publisher && !/\d{4}/.test(csl.title);
+  if (csl.type === 'chapter') return !!(csl['container-title'] && csl.publisher && (csl.editor || []).length) && !/[()]/.test(csl['container-title']);
+  if (csl.type === 'paper-conference') return !!csl['container-title'] && csl['container-title'].length < 200 && !/\d{4}\s*$/.test(csl['container-title']);
+  if (csl.type === 'thesis') return !!(csl.publisher && csl.genre);
+  if (csl.type === 'webpage' || csl.type === 'document') return !!(csl.URL && csl.title.length > 3);
+  return false; // web pages, software, datasets, theses, conference papers: keep the author's text unless verified
+}
+
 /** Heuristic parse of a formatted reference string into CSL-JSON. */
 export function parseReference(raw0) {
   const raw = raw0.replace(/\s+/g, ' ').trim();
@@ -76,12 +170,27 @@ export function parseReference(raw0) {
   const notes = [];
   const doiM = s.match(DOI_RE);
   if (doiM) { out.DOI = cleanDoi(doiM[1]); }
+  const urlM = s.match(/https?:\/\/(?!(?:dx\.)?doi\.org)[^\s)]+/i);
+  if (urlM) out.URL = urlM[0].replace(/[.,;]+$/, '');
+  const acc = s.match(/\((?:accessed|retrieved|viewed)(?: on)?:?\s*([^)]+)\)/i) || s.match(/(?:accessed|retrieved)(?: on)?:?\s*([A-Z][a-z]{2,8}\.? \d{1,2},? \d{4}|\d{1,2} [A-Z][a-z]{2,8}\.? \d{4})/);
+  if (acc) { const d = parseDate(acc[1]); if (d) out.accessed = { 'date-parts': [d] }; s = s.replace(acc[0], ' '); }
+  s = s.replace(/\[(online)\]\.?\s*(available( at)?:?)?/ig, ' ').replace(/\bavailable( at| from)?:\s*/ig, ' ');
+  const mk = s.match(/\[(software|computer software|dataset|data set|data)\]/i);
+  if (mk) { out.type = /soft/i.test(mk[1]) ? 'software' : 'dataset'; s = s.replace(mk[0], ' '); }
   s = s.replace(/\s*(https?:\/\/(dx\.)?doi\.org\/\S+|doi:\s*\S+|DOI:?\s*10\.\S+|https?:\/\/\S+)\s*\.?/gi, ' ').replace(/\s+/g, ' ').trim();
   const y = yearOf(s);
   if (y) { out.issued = { 'date-parts': [[y.year]] }; if (y.suffix) out['year-suffix'] = y.suffix; }
+  const std = parseStandard(s, out);
+  if (std) return { raw, label, csl: std, confidence: 0.8, notes };
   let authorsSeg = '', rest = s;
   const q = s.match(/[“"](.+?)[,.]?[”"]/);
   if (q) { authorsSeg = s.slice(0, q.index); out.title = q[1].replace(/[,.]$/, ''); rest = s.slice(q.index + q[0].length); }
+  else if (/^[^,]*?(?:\b[\p{Lu}]\.\s?)+[\p{Lu}][\p{L}'’-]+(?:,\s+(?:and\s+)?(?:\b[\p{Lu}]\.\s?)+[\p{Lu}][\p{L}'’-]+)*(?:,?\s+and\s+(?:\b[\p{Lu}]\.\s?)+[\p{Lu}][\p{L}'’-]+)?,\s/u.test(s) && /\b(ed\.|edn|edition)\b|:\s*[\p{Lu}][^,]+,\s*\d{4}/u.test(s)) {
+    // IEEE book: A. B. Name and C. Name, Title, 3rd ed. Place: Publisher, 2010.
+    const parts = s.split(/,\s+/); let k = 0; const nm = [];
+    while (k < parts.length && parts[k].replace(/^and\s+/, '').split(/\s+and\s+/).every((x) => RE_INIT_SUR.test(x.trim()))) { nm.push(parts[k]); k++; }
+    if (nm.length) { authorsSeg = nm.join(', '); rest = parts.slice(k).join(', '); const bm = rest.match(/^(.+?)(?:,\s*(\d+)(?:st|nd|rd|th)\s+ed\.?)?\.?\s+([^.:]{2,60}):\s*([^,]+),\s*(\d{4})/u); if (bm) { out.type = 'book'; out.title = bm[1].trim(); if (bm[2]) out.edition = bm[2]; out['publisher-place'] = bm[3].trim(); out.publisher = bm[4].trim(); rest = ''; } }
+  }
   else if (y && y.match.startsWith('(') && y.index < s.length * 0.5) { authorsSeg = s.slice(0, y.index); rest = s.slice(y.index + y.match.length).replace(/^[\s.,:]+/, ''); }
   else if (y && /^[,.]\s*\d{4}[a-z]?\s*\./.test(y.match) && y.index < s.length * 0.5) { authorsSeg = s.slice(0, y.index); rest = s.slice(y.index + y.match.length).replace(/^[\s.,:]+/, ''); }
   else {
@@ -98,22 +207,30 @@ export function parseReference(raw0) {
     if (names.length) { authorsSeg = names.join(', '); rest = chunks.slice(k).join(', '); }
     else if (vm && vm[1].length < s.length * 0.6) { authorsSeg = vm[1]; rest = s.slice(vm[0].length); }
   }
-  const authors = authorsSeg ? splitAuthors(authorsSeg) : [];
-  if (authors.length && authors.every(Boolean)) out.author = authors.filter((a) => !a.literal);
+  const segClean = authorsSeg.trim().replace(/[,.;:]\s*$/, '');
+  const looksOrg = segClean && !/\b[\p{Lu}]\.|\b[\p{Lu}]{1,3}\b(?=,|$|\s+and)|,\s*[\p{Lu}]{1,3}\b/u.test(segClean) && !/(?:,|\band\b|&).*(?:,|\band\b|&)/.test(segClean) && segClean.split(/\s+/).length <= 8;
+  const authors = looksOrg ? [{ literal: segClean }] : authorsSeg ? splitAuthors(authorsSeg) : [];
+  if (looksOrg) { out.author = [{ literal: segClean }]; authorsSeg = ''; }
+  if (looksOrg) { /* set above */ } else if (authors.length && authors.every(Boolean)) out.author = authors.filter((a) => !a.literal);
   else if (authorsSeg) { notes.push('authors not parsed'); }
-  if (authors.some((a) => a && a.literal)) out._etal = true;
+  if (!looksOrg && authors.some((a) => a && a.literal)) out._etal = true;
   // title + container from rest
   rest = rest.replace(/^\s*[.,:]\s*/, '');
+  const inM = !out.title && rest.match(/^(.+?),\s+(in:?\s.+)$/i);
+  if (inM && inM[1].split(/\s+/).length >= 2 && !/\b(vol|pp)\./i.test(inM[1])) { out.title = inM[1].trim(); rest = inM[2]; }
   if (!out.title) {
     const tm = rest.match(/^(.+?)(?:\.\s+|,\s+(?=[\p{Lu}][\p{L}.]*(?:\s[\p{Lu}&][\p{L}.]*)*\s+\d))/u);
     if (tm) { out.title = tm[1].trim(); rest = rest.slice(tm[0].length); }
   }
+  const typed = parseChapterOrConference(rest, out) || parseThesis(rest, out);
+  if (typed) return { raw, label, csl: typed, confidence: 0.8, notes };
   rest = rest.replace(/^\s*(in:?\s+)/i, (m) => { out.type = 'chapter'; return ''; });
   // volume / issue / pages
   let m;
   if ((m = rest.match(/vol\.?\s*(\d+)/i))) out.volume = m[1];
   if ((m = rest.match(/no\.?\s*(\d+)/i))) out.issue = m[1];
   if ((m = rest.match(/pp?\.?\s*(\d+)\s*[-–—]+\s*(\d+)/i)) || (m = rest.match(/[,:]\s*(\d+)\s*[-–—]+\s*(\d+)/)) || (m = rest.match(/\b(\d+)\s*[-–—]+\s*(\d+)\b/))) out.page = `${m[1]}–${m[2]}`;
+  else if ((m = rest.match(/\b(?:art(?:icle)?\.?\s*(?:no\.?|number)?|p\.)\s*(\d+)/i))) out.page = m[1];
   else if ((m = rest.match(/(?:Article\s*(?:No\.?|number)?\s*|,\s*)(\d{5,7}|e\d+)\s*\.?\s*$/i))) out.page = m[1];
   if ((m = rest.match(/^(.*?\p{L}\.?)\s+(\d{4})[a-z]?,\s*(\d+)(?:\s*\((\d+)\))?,\s*([\dA-Za-z]+(?:\s*[-–]\s*\d+)?)\s*\.?\s*$/u))) { // MDPI/ACS: Journal 2022, 12 (3), 1450
     out['container-title'] = m[1].replace(/,$/, ''); out.volume = m[3]; if (m[4]) out.issue = m[4]; out.page = m[5].replace(/\s*-\s*/, '–');
@@ -133,7 +250,8 @@ export function parseReference(raw0) {
   }
   else if (/thesis|dissertation/i.test(rest)) out.type = 'thesis';
   else if (/patent/i.test(rest)) out.type = 'patent';
-  else if (/https?:|accessed|retrieved/i.test(raw) && !out.volume) out.type = 'webpage';
+  else if ((out.URL || /accessed|retrieved/i.test(raw)) && !out.volume && !['software', 'dataset'].includes(out.type)) out.type = /data sheet|datasheet/i.test(raw) ? 'document' : 'webpage';
+  if (['webpage', 'document', 'software', 'dataset'].includes(out.type)) { delete out.volume; if (out.page && !/[–-]/.test(out.page)) delete out.page; if (out['container-title'] && /^(material )?data ?sheet|^\[|online/i.test(out['container-title'])) { out.genre = out['container-title']; delete out['container-title']; } }
   const fields = ['author', 'title', 'container-title', 'issued', 'volume', 'page'].filter((f) => out[f]).length;
   return { raw, label, csl: out, confidence: fields / 6 + (out.DOI ? 0.2 : 0), notes };
 }
@@ -181,22 +299,55 @@ export function crossrefToCsl(w) {
   return it;
 }
 
+// Crossref limits (Dec 2025+): public pool 1 query/s and 1 concurrent request; polite pool (mailto) 3/s, 3 concurrent.
+// Exceeding them returns 429, which browsers report as "Failed to fetch". Stay well under and retry with backoff.
 export function createCrossref({ fetchImpl, mailto, cache }) {
   const f = fetchImpl || (typeof fetch !== 'undefined' ? fetch.bind(globalThis) : null);
-  const q = (u) => u + (mailto ? (u.includes('?') ? '&' : '?') + 'mailto=' + encodeURIComponent(mailto) : '');
-  async function getJson(url) {
+  const q = (u) => u + (mailto && u.includes('crossref.org') ? (u.includes('?') ? '&' : '?') + 'mailto=' + encodeURIComponent(mailto) : '');
+  const gap = { query: mailto ? 450 : 1150, doi: mailto ? 150 : 260 };
+  let chain = Promise.resolve(), last = 0;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  function slot(kind) { // serialises requests: concurrency 1, spaced by the pool's rate
+    const p = chain.then(async () => { const wait = last + gap[kind] - Date.now(); if (wait > 0) await sleep(wait); last = Date.now(); });
+    chain = p.catch(() => {});
+    return p;
+  }
+  async function getJson(url, kind) {
     if (cache && cache.get(url)) return cache.get(url);
-    const r = await f(q(url), { headers: { Accept: 'application/json' } });
-    if (r.status === 404) return null;
-    if (!r.ok) throw new Error('Crossref HTTP ' + r.status);
-    const j = await r.json();
-    if (cache) cache.set(url, j);
-    return j;
+    let err;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      await slot(kind);
+      try {
+        const r = await f(q(url), { headers: { Accept: 'application/json' } });
+        if (r.status === 404) return null;
+        if (r.status === 429 || r.status >= 500) { err = new Error('Crossref busy (HTTP ' + r.status + ')'); await sleep(1500 * 2 ** attempt); continue; }
+        if (!r.ok) throw new Error('Crossref HTTP ' + r.status);
+        const j = await r.json();
+        if (cache) cache.set(url, j);
+        return j;
+      } catch (e) { err = e; await sleep(1500 * 2 ** attempt); }
+    }
+    throw new Error((err && err.message === 'Failed to fetch' ? 'Crossref did not answer (rate limit or network)' : err && err.message) + ' — try again in a minute');
   }
   return {
-    async byDoi(doi) { const j = await getJson('https://api.crossref.org/works/' + encodeURIComponent(doi)); return j ? j.message : null; },
-    async search(text, rows = 3) { const j = await getJson('https://api.crossref.org/works?rows=' + rows + '&select=DOI,title,author,container-title,short-container-title,issued,published-print,published-online,volume,issue,page,type,publisher,article-number,score&query.bibliographic=' + encodeURIComponent(text.slice(0, 500))); return j ? j.message.items || [] : []; },
+    // DataCite registers dataset, software and repository DOIs (Zenodo, Mendeley Data, figshare…). Free, no key.
+    async byDataciteDoi(doi) { const j = await getJson('https://api.datacite.org/dois/' + encodeURIComponent(doi), 'doi'); return j && j.data ? j.data.attributes : null; },
+    async byDoi(doi) { const j = await getJson('https://api.crossref.org/works/' + encodeURIComponent(doi), 'doi'); return j ? j.message : null; },
+    async search(text, rows = 3) { const j = await getJson('https://api.crossref.org/works?rows=' + rows + '&select=DOI,title,author,container-title,short-container-title,issued,published-print,published-online,volume,issue,page,type,publisher,article-number&query.bibliographic=' + encodeURIComponent(text.slice(0, 500)), 'query'); return j ? j.message.items || [] : []; },
   };
+}
+
+const DC_TYPES = { Dataset: 'dataset', Software: 'software', JournalArticle: 'article-journal', Book: 'book', BookChapter: 'chapter', ConferencePaper: 'paper-conference', Preprint: 'article', Report: 'report', Dissertation: 'thesis', Standard: 'standard', Text: 'document', Image: 'graphic', Audiovisual: 'motion_picture', Collection: 'dataset', Model: 'dataset', Workflow: 'software', ComputationalNotebook: 'software' };
+export function dataciteToCsl(a) {
+  const it = { type: DC_TYPES[(a.types || {}).resourceTypeGeneral] || 'document' };
+  if (a.titles && a.titles[0]) it.title = a.titles[0].title;
+  it.author = (a.creators || []).map((c) => (c.nameType === 'Organizational' || (!c.familyName && !c.givenName) ? { literal: c.name } : { family: c.familyName, given: c.givenName || '' }));
+  const pub = typeof a.publisher === 'object' && a.publisher ? a.publisher.name : a.publisher;
+  if (pub) { it.publisher = pub; if (it.type === 'dataset' || it.type === 'software') it['container-title'] = pub; }
+  if (a.publicationYear) it.issued = { 'date-parts': [[Number(a.publicationYear)]] };
+  if (a.version) it.version = a.version;
+  if (a.doi) it.DOI = a.doi.toLowerCase();
+  return it;
 }
 
 function firstFamily(it) { const a = (it.author || [])[0]; return a ? normTitle(a.family || a.literal || '') : ''; }
@@ -226,7 +377,11 @@ export async function verifyReference(ref, cr) {
         const issues = compareItems(p, c);
         return { status: issues.length ? 'verified-with-changes' : 'verified', csl: c, issues, via: 'doi' };
       }
-      return { status: 'doi-not-found', csl: p, issues: [`DOI ${p.DOI} not registered with Crossref`], via: 'doi' };
+      if (cr.byDataciteDoi) {
+        const a = await cr.byDataciteDoi(p.DOI);
+        if (a) { const c = dataciteToCsl(a); const issues = compareItems(p, c); return { status: issues.length ? 'verified-with-changes' : 'verified', csl: c, issues, via: 'datacite' }; }
+      }
+      return { status: 'doi-not-found', csl: p, issues: [`DOI ${p.DOI} is not registered with Crossref or DataCite — check it`], via: 'doi' };
     }
     const q = ref.raw.replace(LABEL_RE, '');
     const items = await cr.search(q, 3);
