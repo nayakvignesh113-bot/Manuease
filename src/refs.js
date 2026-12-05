@@ -44,6 +44,12 @@ function splitAuthors(seg) {
     seg = seg.replace(/,?\s+(and|&)\s+/g, ', ');
     const raw = seg.split(/\s*,\s*/);
     parts = [];
+    // Chicago/MLA: first author inverted ("Surname, Given Names"), the rest in natural order ("Given Surname")
+    const GIVEN = new RegExp(`^[\\p{Lu}][\\p{L}'’-]+(?:\\s+(?:[\\p{Lu}][\\p{L}'’-]+|[\\p{Lu}]\\.?))*$`, 'u');
+    if (raw.length >= 2 && /^[\p{Lu}][\p{L}'’-]+$/u.test(raw[0]) && !new RegExp(`^${INITS}$`, 'u').test(raw[1]) && GIVEN.test(raw[1]) && /^[\p{Lu}][\p{Ll}]{2,}/u.test(raw[1])) {
+      const rest = raw.slice(2).map((x) => parseName(x));
+      if (rest.every(Boolean)) return [{ family: raw[0], given: raw[1] }, ...rest];
+    }
     // "Smith, A., Jones, B." -> join surname + initials pairs
     for (let i = 0; i < raw.length; i++) {
       const a = raw[i], b = raw[i + 1];
@@ -77,8 +83,8 @@ export function parseDate(t) {
 // Physics/IOP/AIP forms with no article title:
 //   A. Name, B. Name and C. Name 2015 J. Magnes. Alloys 3 23–28      (IOP, initials first or last)
 //   A. Name, B. Name, and C. Name, J. Magnes. Alloys 3, 23 (2015).    (AIP/APS)
-const JOURNAL = "([\\p{Lu}][\\p{L}&'’-]*\\.?(?:\\s+(?:[\\p{Lu}&(][\\p{L}&()'’-]*\\.?|of|and|for|in|the|de|und))*)";
-const RE_IOP = new RegExp(`^(.+?),?\\s+\\(?((?:19|20)\\d{2})[a-z]?\\)?[.,]?\\s+${JOURNAL}\\s+(?:(\\d+)(?:\\s*\\((\\d+)\\))?[,:]?\\s+)?([A-Za-z]?\\d+(?:\\s*[-–]\\s*\\d+)?)\\s*\\.?$`, 'u');
+const JOURNAL = "([\\p{Lu}][\\p{L}&'’-]*\\.?:?(?:\\s+(?:[\\p{L}&(][\\p{L}&()'’-]*\\.?:?))*)";
+const RE_IOP = new RegExp(`^(.+?),?\\s+\\(?((?:19|20)\\d{2})[a-z]?\\)?[.,]?\\s+${JOURNAL}\\s+(?:(\\d+)(?:\\s*\\((\\d+)\\)|\\s+(\\d{1,3})(?=\\s+[A-Za-z]?\\d))?[,:]?\\s+)?([A-Za-z]?\\d+(?:\\s*[-–]\\s*\\d+)?)\\s*\\.?$`, 'u');
 const RE_AIP = new RegExp(`^(.+?),\\s+${JOURNAL}\\s+(\\d+)(?:\\s*\\((\\d+)\\))?,\\s+([A-Za-z]?\\d+(?:\\s*[-–]\\s*\\d+)?)\\s+\\(((?:19|20)\\d{2})\\)\\s*\\.?$`, 'u');
 function authorsOk(seg) {
   if (/[“"]/.test(seg)) return null;
@@ -95,8 +101,8 @@ function parseTitleless(s, base) {
     const au = authorsOk(m[1]);
     if (au && m[3].split(/\s+/).length <= 8 && !/\b(and|et al)\b/.test(m[3].split(/\s+/)[0])) {
       out = { ...base, type: 'article-journal', author: au, 'container-title': m[3].trim(), issued: { 'date-parts': [[Number(m[2])]] } };
-      if (m[4]) out.volume = m[4]; if (m[5]) out.issue = m[5];
-      out.page = m[6].replace(/\s*[-–]\s*/, '–');
+      if (m[4]) out.volume = m[4]; if (m[5] || m[6]) out.issue = m[5] || m[6];
+      out.page = m[7].replace(/\s*[-–]\s*/, '–');
     }
   }
   if (!out && (m = t.match(RE_AIP))) {
@@ -296,7 +302,7 @@ export function parseReference(raw0) {
 
 /** Reference-manager citation fields → CSL items. Supports Zotero, Mendeley (CSL_CITATION JSON) and EndNote (EN.CITE XML). */
 export function parseFieldInstr(instr) {
-  const z = instr.match(/ADDIN\s+(ZOTERO_ITEM\s+)?CSL_CITATION\s+(\{[\s\S]*\})\s*$/);
+  const z = instr.match(/(ZOTERO_ITEM\s+)?CSL_CITATION\s*(\{[\s\S]*\})\s*$/); // tolerant: some files carry damaged ADDIN prefixes
   if (z) {
     try {
       const j = JSON.parse(z[2]);

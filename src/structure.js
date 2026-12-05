@@ -89,7 +89,10 @@ export function analyse(pkg) {
       const m = mf || mt;
       if (m) {
         const rest = t.slice(m[0].length);
-        const looksSentence = /^(shows?|presents?|depicts?|illustrates?|gives?|lists?|summari[sz]es?|compares?|reveals?|indicates?|displays?|and|demonstrates?)\b/i.test(rest);
+        // "Fig. 9 (a) illustrates…", "Figure 6 shown the…" are sentences, not captions: after the label (and any panel
+        // letters) a caption starts with a capital letter or a symbol; a sentence continues with a lower-case word.
+        const afterPanels = rest.replace(/^(\(?[a-z](?:[–,-][a-z])?\)\s*(?:and\s*\(?[a-z]\)\s*)?)+/, '');
+        const looksSentence = /^(shows?|shown|presents?|depicts?|illustrates?|gives?|lists?|summari[sz]es?|compares?|reveals?|indicates?|displays?|and|demonstrates?|is|are|was|were|has|have|clearly|also)\b/i.test(afterPanels) || /^[a-z]{2,}/.test(afterPanels);
         if (!looksSentence || /^caption$/i.test(b.styleName)) { b.role = mf ? 'caption-figure' : 'caption-table'; b.capNum = m[3] ? Number(m[3]) : romanToInt(m[4]); b.capSub = m[5] || ''; continue; }
       }
     }

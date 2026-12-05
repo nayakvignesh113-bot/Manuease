@@ -131,3 +131,27 @@ def build_h2():
     doc.save(f'{OUT}/test_h2.docx')
 build_h2()
 print('ok')
+
+# Numbered list with a reference broken over two paragraphs, a Mendeley field showing two numbers but holding one item,
+# and body sentences that start like captions ("Figure 1 shown the…", "Fig. 2 (a) illustrates…")
+def build_breaks():
+    doc = Document()
+    doc.add_paragraph('Severe plastic deformation of AZ80 magnesium alloy')
+    doc.add_heading('Introduction', level=1)
+    p = doc.add_paragraph('Grain refinement was reported ')
+    zotero_field(p, [{"type": "article-journal", "title": "x", "author": [{"family": "Avvari", "given": "M."}], "issued": {"date-parts": [[2015]]}}], '[1, 2]')
+    p.add_run(' and later [3] and [4].')
+    doc.add_paragraph('Figure 1 shown the EBSD map of the as-received specimen. Fig. 2 (a) illustrates the stress–strain curves.')
+    doc.add_picture(f'{OUT}/sem.png', width=Inches(2))
+    doc.add_paragraph('Fig. 1. EBSD map of AZ80.')
+    doc.add_picture(f'{OUT}/sem.png', width=Inches(2))
+    doc.add_paragraph('Fig. 2. Stress–strain curves.')
+    doc.add_heading('References', level=1)
+    for r in ['[1] M. Avvari, S. Narendranath, and H. Shivananda Nayaka 2015 Int. J. Mater. Prod. Technol. 51 139–164',
+              '[2] Naik, G. M., Gote, G. D., & Narendranath, S 2018 Mater. today: Proc. 5 17763-17768',
+              '[3] Liao, Qiyu, Xingrui Chen, Qing Lan, Fangkun Ning, and Qichi Le 2018 Mater. Res.',
+              'Express 5 12 126510',
+              '[4] Kim, W. J., Hong, S. I., & Lee, J. D 2003 Acta Mater. 51 3293-3307']:
+        doc.add_paragraph(r)
+    doc.save(f'{OUT}/test_breaks.docx')
+build_breaks()
