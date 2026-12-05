@@ -21,14 +21,25 @@ export async function openManuscript(buf) {
 }
 
 export function extractReferences(blocks) {
+  const refBlocks = blocks.filter((b) => b.role === 'reference' && b.trimmed.length);
+  const LABEL = /^\s*(\[\s*\d+\s*\]|\(\s*\d+\s*\)|\d+\s*[.)]\s|\d+\t)/;
+  const labelled = refBlocks.filter((b) => LABEL.test(b.trimmed) || b.hasNumPr).length;
+  const numberedList = refBlocks.length && labelled / refBlocks.length >= 0.7;
   const refs = [];
-  for (const b of blocks) {
-    if (b.role !== 'reference') continue;
+  for (const b of refBlocks) {
     const t = b.trimmed;
+    const hasLabel = LABEL.test(t) || b.hasNumPr;
+    // In a numbered list, an unnumbered paragraph is the rest of the previous reference (a hard line break in the source)
+    if (numberedList && !hasLabel && refs.length) {
+      const prev = refs[refs.length - 1];
+      const joined = prev.raw.replace(/-$/, '') + (prev.raw.endsWith('-') ? '' : ' ') + t;
+      const r = parseReference(joined); r.block = prev.block; r.blocks = [...(prev.blocks || [prev.block]), b.i]; r.label = prev.label; r.merged = true;
+      refs[refs.length - 1] = r;
+      continue;
+    }
     if (t.length < 15) continue;
     const r = parseReference(t);
     r.block = b.i;
-    // Word auto-numbered list: label comes from numbering, not text
     if (!r.label && b.hasNumPr) r.label = String(refs.length + 1);
     refs.push(r);
   }
@@ -64,7 +75,7 @@ export async function formatManuscript(state, opts) {
       const m = model(b.p);
       const old = m.text.slice(a, e);
       const newText = segmentsText(segs);
-      const lockedField = m.pieces.find((pc) => pc.field && pc.start < Math.max(e, a + 1) && pc.start + pc.len > a && !/ADDIN\s+(ZOTERO|CSL_CITATION|EN\.CITE|Mendeley)/i.test(pc.field.instr || ''));
+      const lockedField = m.pieces.find((pc) => pc.field && pc.start < Math.max(e, a + 1) && pc.start + pc.len > a && !/ZOTERO|CSL_CITATION|EN\.CITE|Mendeley/i.test(pc.field.instr || ''));
       if (lockedField) { ctx.log('skipped', `Left "${old || m.text.slice(a, a + 20)}" in paragraph ${b.i + 1} unchanged: it is a Word field (${(lockedField.field.instr || '').trim().split(/\s+/)[0] || 'field'}) that Word would overwrite. Update it in Word if needed.`); return false; }
       if (old === newText) { const bold = segs.some((s) => s.b); if (bold && segs.length) { let pos = a; for (const sg of segs) { if (sg.b) formatRange(m, pos, pos + sg.text.length, { b: true }); pos += sg.text.length; } } return true; }
       const removedSub = m.pieces.filter((pc) => pc.run && pc.start >= a && pc.start + pc.len <= e && runProps(pc.run).sub).map((pc) => pc.text).join('');
@@ -110,6 +121,13 @@ export async function formatManuscript(state, opts) {
       let html;
       try { html = engine.makeCitationCluster(citeItems); } catch (e) { ctx.log('error', 'citeproc: ' + e.message); continue; }
       let segs = htmlToSegments(html);
+      // Guard: a numbered citation must still cite the same number of works after rendering
+      if (numericTarget) {
+        const shown = segmentsText(segs).replace(/[^\d,;–\-\s]/g, ' ').trim();
+        const n = shown ? shown.split(/[,;\s]+/).filter(Boolean).reduce((acc, part) => { const r = part.split(/[–-]/).map(Number); return acc + (r.length === 2 && r[1] >= r[0] ? r[1] - r[0] + 1 : 1); }, 0) : 0;
+        const want = new Set(c.refIdx).size;
+        if (n !== want) { ctx.log('skipped', `Left citation "${c.raw}" in paragraph ${b.i + 1} unchanged: re-rendering it would cite ${n} work(s) instead of ${want}.`); citeReport.keptAsIs.push(c.raw); continue; }
+      }
       if (info.superscript) segs = segs.map((s) => ({ ...s, sup: true }));
       const m = model(b.p);
       let a = c.start, e = c.end;
@@ -176,7 +194,7 @@ export async function formatManuscript(state, opts) {
       const lbl = (html.match(/<div class="csl-left-margin">([\s\S]*?)<\/div>/) || [])[1];
       const raw = state.refs[i].raw.replace(/^\s*(\[\s*\d+\s*\]|\(\s*\d+\s*\)|\d+\s*[.)]|\d+\t)\s*/, '');
       segs = lbl !== undefined ? [{ text: segmentsText(htmlToSegments(lbl)).trim() + '\t' }, { text: raw }] : [{ text: raw }];
-      keptRaw.push({ n: k + 1, raw, why: dropped ? `this citation style leaves out the ${dropped}` : 'could not be read reliably' });
+      keptRaw.push({ n: k + 1, raw, why: dropped ? `this citation style leaves out the ${dropped}` : items[i] && items[i]._noTitle ? 'no article title; run the Crossref check to fill it in' : 'could not be read reliably' });
     }
     const p = mk(doc, 'w:p');
     const pPr = mk(doc, 'w:pPr'); p.appendChild(pPr);
@@ -197,7 +215,8 @@ export async function formatManuscript(state, opts) {
     newRefParas.push(p);
   });
   for (const b of refParas) remove(b.p);
-  if (keptRaw.length) ctx.log('references', `${keptRaw.length} reference(s) kept exactly as you wrote them, renumbered only: ${keptRaw.map((x) => `#${x.n} (${x.why})`).join('; ')}. Restyle these by hand, or check them with Crossref or edit their fields in step 4.`);
+  const groupWhy = (list) => Object.entries(list.reduce((g, x) => { (g[x.why] = g[x.why] || []).push(x.n); return g; }, {})).map(([why, ns]) => `${why[0].toUpperCase() + why.slice(1)}: #${ns.join(', #')}`).join('. ');
+  if (keptRaw.length) ctx.log('references', `${keptRaw.length} of ${entries.length} reference(s) kept exactly as you wrote them, renumbered only — ${groupWhy(keptRaw)}.`);
   ctx.log('references', `Reference list rebuilt in "${info.title}" style: ${entries.length} entries${numericTarget ? ', numbered in order of first citation' : ''}.`);
   if (uncited.length) ctx.log('references', `${uncited.length} reference(s) are never cited in the text — kept at the end of the list and flagged for you.`);
 
@@ -261,7 +280,7 @@ export async function formatManuscript(state, opts) {
 
   // ---------- compliance on the result ----------
   const compliance = checkCompliance(state, profile, { items, order, uncited, engineInfo: info, edits });
-  if (keptRaw.length) compliance.checks.unshift({ id: 'refs-kept', level: 'warn', msg: `References kept exactly as written (only renumbered) — restyle by hand, or check with Crossref / edit their fields in step 4 and format again: ${keptRaw.map((x) => `#${x.n} (${x.why})`).join('; ')}.` });
+  if (keptRaw.length) compliance.checks.unshift({ id: 'refs-kept', level: 'warn', msg: `${keptRaw.length} of ${entries.length} references kept exactly as written (only renumbered, not restyled). ${groupWhy(keptRaw)}. Check them with Crossref or edit their fields in step 4, then format again.` });
 
   const blindPlan = opts.blind ? planBlind(blocks, pkg.body) : null;
   const bytes = await saveDocx(pkg);

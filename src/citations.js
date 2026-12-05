@@ -86,6 +86,19 @@ export function detectCitations(blocks, refs) {
       const parsed = parseFieldInstr(fr.instr);
       if (!parsed) continue;
       const refIdx = [];
+      const visible = t.slice(fr.start, fr.end).trim();
+      const vm = visible.match(/^\[?\s*(\d{1,4}(?:\s*[-–—,;]\s*\d{1,4})*)\s*\]?$/);
+      const hasLabels = refs.some((r) => r.label);
+      if (vm && hasLabels) {
+        // Numbered references: the number the author sees decides which reference it is.
+        const nums = expandNums(vm[1]);
+        for (const n of nums) refIdx.push(idx.byNum.has(n) ? idx.byNum.get(n) : -1);
+        if (refIdx.includes(-1)) problems.push({ block: b.i, text: visible, msg: 'cites a reference number that does not exist in the list' });
+        if (parsed.items.length && parsed.items.length !== nums.length) problems.push({ block: b.i, text: visible, msg: `the reference-manager field holds ${parsed.items.length} item(s) but shows ${nums.length} number(s); the visible numbers were used` });
+        else parsed.items.forEach((it, k) => { const r = refs[refIdx[k]]; const fi = firstFamily(it), fr2 = r ? firstFamily(r.csl) : ''; if (fi && fr2 && fi !== fr2 && !fr2.includes(fi) && !fi.includes(fr2)) problems.push({ block: b.i, text: visible, msg: `the field says this is ${it.author[0].family} (${yearOfItem(it) || 'n.d.'}) but reference ${nums[k]} in your list is ${r.csl.author[0].family || r.csl.author[0].literal} — check the list order` }); });
+        if (take(fr.start, fr.end)) { clusters.push({ block: b.i, start: fr.start, end: fr.end, refIdx, kind: 'field', source: parsed.source, raw: visible, before: t.slice(Math.max(0, fr.start - 60), fr.start), locators: [] }); counts.field++; }
+        continue;
+      }
       for (const it of parsed.items) {
         let i = matchFieldItem(refs, it);
         if (i < 0) { i = refs.length + newRefs.findIndex((r) => similarity(r.csl.title || '', it.title || '') > 0.9); if (i < refs.length) { newRefs.push({ raw: '', csl: cleanItem(it), source: parsed.source, fromField: true }); i = refs.length + newRefs.length - 1; } }
@@ -158,14 +171,14 @@ export function detectCitations(blocks, refs) {
   }
   // numeric citation preceded by an author name that does not match the cited reference
   for (const c of clusters) {
-    if ((c.kind !== 'bracket' && c.kind !== 'sup') || c.refIdx.length !== 1 || c.refIdx[0] < 0 || !c.before) continue;
+    if ((c.kind !== 'bracket' && c.kind !== 'sup' && c.kind !== 'field') || c.refIdx.length !== 1 || c.refIdx[0] < 0 || !c.before) continue;
     const nm = c.before.match(/([\p{Lu}][\p{L}'’-]+)(?:\s+et\s+al\.?|\s+(?:and|&)\s+[\p{Lu}][\p{L}'’-]+)\s*$/u);
     if (!nm) continue;
     const r = refs[c.refIdx[0]];
     const fam = r && r.csl.author && r.csl.author[0] && (r.csl.author[0].family || '');
     // accept a match on any author's family or given name (East Asian names are often written given-name first)
     const anyName = (r && r.csl.author || []).some((a) => [a.family, a.given].filter(Boolean).some((x) => normTitle(x).split(' ').includes(normTitle(nm[1]))));
-    if (fam && !anyName) problems.push({ block: c.block, text: nm[0].trim() + ' ' + c.raw, msg: `the text names ${nm[1]}, but reference ${c.raw} is ${fam} (${yearOfItem(r.csl) || 'n.d.'}) — check the number` });
+    if (fam && !anyName) problems.push({ block: c.block, text: nm[0].trim() + ' ' + c.raw, msg: `the text names ${nm[1]}, but the first author of reference ${c.raw} is ${fam} (${yearOfItem(r.csl) || 'n.d.'}). If ${nm[1]} is a first name, write “${fam} et al.”; otherwise check the number` });
   }
   clusters.sort((x, y) => x.block - y.block || x.start - y.start);
   const mode = counts.field ? 'field' : counts.authorYear > Math.max(counts.bracket, counts.sup) ? 'author-year' : counts.sup > counts.bracket ? 'superscript' : counts.bracket ? 'bracket' : 'none';
