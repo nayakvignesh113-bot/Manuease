@@ -3,8 +3,9 @@
   "version": "1.0.0",
   "description": "Browser-based journal manuscript formatter",
   "scripts": {
-    "test": "python3 tests/make_fixtures.py tests/fixtures && node tests/test.mjs",
-    "build": "esbuild src/app.js --bundle --minify --format=iife --target=es2020 --outfile=dist/app.js"
+    "test": "python3 tests/make_fixtures.py tests/fixtures && node tests/test.mjs && node tests/t_refs3.mjs > /dev/null && node tests/t_blind.mjs > /dev/null && echo ALL PASS",
+    "build": "esbuild src/app.js --bundle --minify --format=iife --target=es2020 --outfile=dist/app.js",
+    "score": "node tests/score.mjs"
   },
   "repository": {
     "type": "git",

@@ -129,5 +129,19 @@ code, .mono { font-family: var(--mono); font-size: .86em; }
   .steps .ln { width: auto; }
   .privacy { display: none; }
   main { padding: 22px 16px 60px; }
+  /* tables become stacked rows so nothing is cut off on a phone */
+  .scroll { max-height: none; overflow: visible; border: 0; }
+  table.t, .t thead, .t tbody, .t tr, .t td { display: block; width: 100%; }
+  .t thead { display: none; }
+  .t tr { border: 1px solid var(--rule); border-radius: 4px; margin: 0 0 10px; padding: 6px 8px; background: #fff; }
+  .t td { border: 0; padding: 3px 0; }
+  .t td.num { text-align: left; width: auto; }
+  .t td.num::before { content: "#"; }
+  .struct tr { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; align-items: center; }
+  .struct td.txt { grid-column: 1 / -1; }
+  .struct tr.r-empty, .struct tr.r-table-cell { display: none; }
+  .struct.showall tr.r-empty, .struct.showall tr.r-table-cell { display: grid; }
+  textarea { font-size: 14px; }
 }
+.t td, .results small { overflow-wrap: anywhere; word-break: break-word; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

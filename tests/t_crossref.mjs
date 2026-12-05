@@ -5,3 +5,7 @@ const a = await verifyReference(parseReference('[1] A. Smith, B.K. Jones, Dry sl
 console.log(a.status, a.issues);
 const b = await verifyReference(parseReference('Smith, A., Jones, B., 2020. Dry sliding wear of Al-SiC composites. Wear 450, 203210.'), cr);
 console.log(b.status, b.issues, b.csl.DOI);
+const DC = { doi: '10.17632/PTRYRXHNNB.1', types: { resourceTypeGeneral: 'Dataset' }, titles: [{ title: 'Computed data for thermal stress at circular holes with heat-exchanging walls in uniform heat flow' }], creators: [{ name: 'Nayak Ullal, Vignesh', nameType: 'Personal', givenName: 'Vignesh', familyName: 'Nayak Ullal' }], publisher: 'Mendeley Data', publicationYear: '2026', version: '1' };
+const cr2 = { ...cr, byDoi: async () => null, byDataciteDoi: async (d) => (d === '10.17632/ptryrxhnnb.1' ? DC : null) };
+const c = await verifyReference(parseReference('[30] V. Nayak Ullal, “Computed data for thermal stress at circular holes with heat-exchanging walls in uniform heat flow” [dataset], Mendeley Data, V1, 2026, doi: 10.17632/ptryrxhnnb.1.'), cr2);
+console.log(c.status, c.via, JSON.stringify(c.csl));
