@@ -3,12 +3,22 @@ import { openManuscript, formatManuscript, extractReferences } from './pipeline.
 import { detectCitations } from './citations.js';
 import { classifyHeadText, stripHeadingNumber } from './structure.js';
 import { createCrossref, verifyReference, toBibTeX, toRIS, yearOfItem } from './refs.js';
-import { BASE, FAMILIES, builtinProfiles, profileFromIndexEntry, mergeProfile, SECTION_LABELS } from './profiles.js';
+import { BASE, FAMILIES, builtinProfiles, profileFromIndexEntry, profileFromCrossrefJournal, mergeProfile, SECTION_LABELS } from './profiles.js';
 import { extractRules, applyFound, chatPrompt, ollamaExtract, ollamaModels, parseModelJson } from './guidelines.js';
 import { parseStyleInfo } from './csl.js';
 import { measure } from './compliance.js';
 
 const BUNDLED = ['american-chemical-society', 'american-institute-of-physics', 'american-medical-association', 'american-physics-society', 'american-society-of-mechanical-engineers', 'apa', 'biomed-central', 'chicago-author-date', 'elsevier-harvard', 'elsevier-vancouver', 'elsevier-with-titles', 'emerald-harvard', 'frontiers', 'harvard-cite-them-right', 'ieee', 'institute-of-physics-numeric', 'multidisciplinary-digital-publishing-institute', 'nlm-citation-sequence-superscript', 'nlm-citation-sequence', 'royal-society-of-chemistry', 'sage-harvard', 'sage-vancouver', 'springer-basic-author-date', 'springer-basic-brackets', 'springer-mathphys-brackets', 'springer-vancouver-brackets', 'taylor-and-francis-chicago-author-date', 'taylor-and-francis-national-library-of-medicine', 'wiley-vch-books'];
+const STYLE_CHOICES = [
+  ['elsevier-with-titles', 'Elsevier numbered — [1] A. Name, Title, J. 12 (2020) 1–9.'], ['elsevier-vancouver', 'Elsevier Vancouver — [1] Name A. Title. J 2020;12:1–9.'], ['elsevier-harvard', 'Elsevier Harvard — (Name, 2020)'],
+  ['springer-basic-brackets', 'Springer numbered — [1] Name A (2020) Title. J 12:1–9'], ['springer-basic-author-date', 'Springer author–date — (Name 2020)'], ['springer-vancouver-brackets', 'Springer Vancouver — [1]'],
+  ['ieee', 'IEEE — [1] A. Name, “Title,” J., vol. 12, pp. 1–9, 2020.'], ['american-society-of-mechanical-engineers', 'ASME — [1]'], ['multidisciplinary-digital-publishing-institute', 'MDPI — [1] Name, A. Title. J. 2020, 12, 1–9.'],
+  ['apa', 'APA 7 — (Name, 2020)'], ['harvard-cite-them-right', 'Harvard (Cite Them Right) — (Name, 2020)'], ['chicago-author-date', 'Chicago author–date — (Name 2020)'],
+  ['taylor-and-francis-chicago-author-date', 'Taylor & Francis author–date'], ['taylor-and-francis-national-library-of-medicine', 'Taylor & Francis numbered (NLM)'], ['emerald-harvard', 'Emerald Harvard'],
+  ['american-chemical-society', 'ACS — superscript numbers'], ['royal-society-of-chemistry', 'RSC — superscript numbers'], ['american-institute-of-physics', 'AIP — [1] A. Name, J. 12, 1 (2020).'],
+  ['institute-of-physics-numeric', 'IOP — [1] Name A 2020 J. 12 1–9'], ['american-physics-society', 'APS (Physical Review)'], ['nlm-citation-sequence', 'Vancouver / NLM'],
+  ['sage-vancouver', 'SAGE Vancouver'], ['sage-harvard', 'SAGE Harvard'], ['frontiers', 'Frontiers'], ['biomed-central', 'BioMed Central'], ['american-medical-association', 'AMA'],
+];
 const ROLES = ['title', 'front', 'abstract', 'keywords', 'highlights', 'heading', 'body', 'caption-figure', 'caption-table', 'figure', 'equation', 'reference', 'back-body', 'table-cell', 'empty'];
 const ROLE_LABEL = { title: 'Title', front: 'Authors / affiliations', abstract: 'Abstract', keywords: 'Keywords', highlights: 'Highlights', heading: 'Heading', body: 'Body text', 'caption-figure': 'Figure caption', 'caption-table': 'Table caption', figure: 'Figure', equation: 'Equation', reference: 'Reference', 'back-body': 'Back matter text', 'table-cell': 'Table cell', empty: 'Empty' };
 
@@ -159,12 +169,34 @@ function viewJournal(m) {
     if (v.length < 2) { res.hidden = true; return; }
     const idx = await loadIndex();
     const hits = [];
-    for (const e of idx) { const t = e[0].toLowerCase(); if (t.includes(v) || e[4].includes(v) || e[1].includes(v.replace(/\s+/g, '-'))) { hits.push(e); if (hits.length > 60) break; } }
+    const vIssn = v.replace(/[^0-9x]/g, '');
+    const isIssn = /^\d{7}[\dx]$/.test(vIssn);
+    for (const e of idx) { const t = e[0].toLowerCase(); if (isIssn ? e[4].replace(/-/g, '').toLowerCase().includes(vIssn) : t.includes(v) || e[1].includes(v.replace(/\s+/g, '-'))) { hits.push(e); if (hits.length > 60) break; } }
     hits.sort((a, b) => (a[0].toLowerCase().startsWith(v) ? 0 : 1) - (b[0].toLowerCase().startsWith(v) ? 0 : 1) || a[0].length - b[0].length);
     res.hidden = false;
-    res.innerHTML = hits.length ? hits.slice(0, 40).map((e) => `<li><button data-entry='${esc(JSON.stringify(e))}'>${esc(e[0])}<small>${esc(e[2] ? 'style: ' + e[2] : 'independent style')}${e[4] ? ' · ISSN ' + esc(e[4]) : ''}</small></button></li>`).join('') : '<li class="empty">No journal matches. Try fewer words or the ISSN.</li>';
+    const seq = (q.dataset.seq = String(Number(q.dataset.seq || 0) + 1));
+    res.innerHTML = hits.slice(0, 40).map((e) => `<li><button data-entry='${esc(JSON.stringify(e))}'>${esc(e[0])}<small>${esc(e[2] ? 'style: ' + e[2] : 'independent style')}${e[4] ? ' · ISSN ' + esc(e[4]) : ''}</small></button></li>`).join('') + `<li class="empty" id="crx">${hits.length ? '' : 'Not in the citation-style list. '}Searching Crossref for more journals…</li>`;
+    // Fallback: any journal registered with Crossref (most journals with DOIs), even without its own citation style
+    clearTimeout(q._t);
+    q._t = setTimeout(async () => {
+      try {
+        const url = isIssn ? `https://api.crossref.org/journals/${vIssn.slice(0, 4)}-${vIssn.slice(4)}` : `https://api.crossref.org/journals?rows=8&query=${encodeURIComponent(v)}`;
+        const r = await fetch(url + (S.settings.mailto ? (url.includes('?') ? '&' : '?') + 'mailto=' + encodeURIComponent(S.settings.mailto) : ''));
+        if (q.dataset.seq !== seq) return;
+        const el = $('#crx'); if (!el) return;
+        if (r.status === 404) { el.textContent = hits.length ? '' : 'No journal with this ISSN in Crossref either. Pick the publisher’s style from “Common choices” below, or choose “Springer — numeric (generic)” and set the citation style by hand.'; return; }
+        const j = await r.json();
+        const list = (isIssn ? [j.message] : j.message.items || []).filter((x) => x && x.title && !hits.some((h) => h[0].toLowerCase() === x.title.toLowerCase()));
+        el.outerHTML = list.length ? list.map((x) => `<li><button data-crj='${esc(JSON.stringify({ title: x.title, publisher: x.publisher, ISSN: x.ISSN }))}'>${esc(x.title)}<small>${esc(x.publisher || '')} · ISSN ${esc((x.ISSN || []).join(', '))} · no journal-specific citation style; you choose one</small></button></li>`).join('') : (hits.length ? '' : '<li class="empty">No journal matches in the style list or Crossref. Try fewer words or the ISSN.</li>');
+      } catch { const el = $('#crx'); if (el) el.textContent = hits.length ? '' : 'Not in the citation-style list, and Crossref could not be reached. Try again, or pick a publisher style below.'; }
+    }, 450);
   });
-  res.addEventListener('click', (e) => { const b = e.target.closest('[data-entry]'); if (!b) return; S.profile = profileFromIndexEntry(JSON.parse(b.dataset.entry)); res.hidden = true; q.value = S.profile.name; renderProfile(); });
+  res.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-entry]');
+    if (b) { S.profile = profileFromIndexEntry(JSON.parse(b.dataset.entry)); res.hidden = true; q.value = S.profile.name; renderProfile(); return; }
+    const c = e.target.closest('[data-crj]');
+    if (c) { S.profile = profileFromCrossrefJournal(JSON.parse(c.dataset.crj)); res.hidden = true; q.value = S.profile.name; renderProfile(); const d = $('#cslDetails'); if (d) { d.open = true; d.scrollIntoView({ block: 'center' }); } }
+  });
   $('#quick').addEventListener('click', (e) => { const b = e.target.closest('[data-builtin]'); if (b) { S.profile = builtins[Number(b.dataset.builtin)]; renderProfile(); } });
   m.addEventListener('click', (e) => { const b = e.target.closest('[data-lib]'); if (b) { S.profile = JSON.parse(JSON.stringify(S.library[Number(b.dataset.lib)])); renderProfile(); } });
   if (S.profile) renderProfile();
@@ -220,7 +252,10 @@ function renderProfile() {
         ${field('captions.tableNumbering', 'Table numbers', 'select', [['arabic', '1, 2, 3'], ['roman', 'I, II, III']])}${field('captions.labelBold', 'Bold caption label', 'bool')}
         ${field('inText.figure', 'In-text: figure')}${field('inText.figurePlural', 'In-text: figures')}</div>
       </details>
-      <details><summary>Citation style</summary><div class="grid2">${field('csl', 'CSL style id (from the journal list or a bundled style)')}</div><p class="muted">Bundled offline: ${BUNDLED.join(', ')}.</p></details>
+      <details id="cslDetails"><summary>Citation style</summary>
+        <div>${field('csl', 'Citation style', 'select', STYLE_CHOICES.some((x) => x[0] === P.csl) ? STYLE_CHOICES : [[P.csl, P.csl + ' (this journal)'], ...STYLE_CHOICES])}</div>
+        <p class="muted">Pick the style whose example matches the journal's reference list. Any style id from the CSL project also works if typed here:</p>
+        <div class="grid2">${field('csl', 'Style id')}</div></details>
       <div class="row" style="margin-top:14px"><button class="btn" id="useProf">Use this profile</button><button class="btn secondary" id="saveProf">Save to my profiles</button><button class="btn secondary" id="expProf">Export profile</button><label class="btn secondary">Import profile<input type="file" id="impProf" accept=".json" hidden></label></div>
     </div>
     <div class="sheet" id="guide">
@@ -239,6 +274,7 @@ function renderProfile() {
     const last = ks[ks.length - 1];
     o[last] = t.type === 'checkbox' ? t.checked : t.type === 'number' ? (t.value === '' ? null : Number(t.value)) : t.value;
     markUser();
+    if (t.dataset.path === 'csl') { const open = $('#cslDetails') && $('#cslDetails').open; renderProfile(); if (open) $('#cslDetails').open = true; }
   });
   $('#useProf').onclick = () => { S.result = null; go(S.st ? 3 : 1); };
   $('#saveProf').onclick = () => { const i = S.library.findIndex((x) => x.id === P.id && x.name === P.name); const copy = JSON.parse(JSON.stringify(P)); if (i >= 0) S.library[i] = copy; else S.library.push(copy); store.set('library', S.library); toast('Saved to your profiles in this browser.'); };
@@ -314,7 +350,7 @@ function viewReferences(m) {
     ${C.newRefs.length ? `<p>${C.newRefs.length} reference(s) exist only inside Zotero/Mendeley/EndNote citation fields and will be added to the list.</p>` : ''}
     <div class="scroll"><table class="t"><thead><tr><th>#</th><th>Reference as read</th><th>Status</th></tr></thead><tbody>
       ${R.map((r, i) => { const c = refCsl(r); const v = r.verified; return `<tr><td class="num">${i + 1}</td><td>
-        <div>${esc((c.author || []).slice(0, 3).map((a) => a.family || a.literal).join(', '))}${(c.author || []).length > 3 ? ' et al.' : ''} (${esc(yearOfItem(c) || 'n.d.')}). <em>${esc(c.title || '')}</em>. ${esc(c['container-title'] || c.publisher || '')} ${esc(c.volume || '')}${c.issue ? '(' + esc(c.issue) + ')' : ''}${c.page ? ', ' + esc(c.page) : ''}${c.DOI ? ` · <a href="https://doi.org/${esc(c.DOI)}" target="_blank" rel="noopener">${esc(c.DOI)}</a>` : ''}</div>
+        <div>${esc((c.author || []).slice(0, 3).map((a) => a.family || a.literal).join(', '))}${(c.author || []).length > 3 ? ' et al.' : ''} (${esc(yearOfItem(c) || 'n.d.')}). ${c.title ? `<em>${esc(c.title)}</em>. ` : '<span class="muted">[no article title]</span> '}${esc(c['container-title'] || c.publisher || '')} ${esc(c.volume || '')}${c.issue ? '(' + esc(c.issue) + ')' : ''}${c.page ? ', ' + esc(c.page) : ''}${c.DOI ? ` · <a href="https://doi.org/${esc(c.DOI)}" target="_blank" rel="noopener">${esc(c.DOI)}</a>` : ''}</div>
         <details><summary class="muted" style="font-weight:400">Original text and fields</summary><p class="muted">${esc(r.raw)}</p><textarea data-edit="${i}">${esc(JSON.stringify(c, null, 1))}</textarea><button class="btn secondary" data-save="${i}">Save fields</button></details>
         ${v && v.issues && v.issues.length ? `<div class="evidence">${esc(v.issues.join('; '))}</div>` : ''}
         ${v && v.status === 'ambiguous' ? `<button class="btn secondary" data-accept="${i}">Use the Crossref match</button>` : ''}

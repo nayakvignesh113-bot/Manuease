@@ -163,7 +163,9 @@ export function detectCitations(blocks, refs) {
     if (!nm) continue;
     const r = refs[c.refIdx[0]];
     const fam = r && r.csl.author && r.csl.author[0] && (r.csl.author[0].family || '');
-    if (fam && normTitle(fam) !== normTitle(nm[1])) problems.push({ block: c.block, text: nm[0].trim() + ' ' + c.raw, msg: `the text names ${nm[1]}, but reference ${c.raw} is ${fam} (${yearOfItem(r.csl) || 'n.d.'}) — check the number` });
+    // accept a match on any author's family or given name (East Asian names are often written given-name first)
+    const anyName = (r && r.csl.author || []).some((a) => [a.family, a.given].filter(Boolean).some((x) => normTitle(x).split(' ').includes(normTitle(nm[1]))));
+    if (fam && !anyName) problems.push({ block: c.block, text: nm[0].trim() + ' ' + c.raw, msg: `the text names ${nm[1]}, but reference ${c.raw} is ${fam} (${yearOfItem(r.csl) || 'n.d.'}) — check the number` });
   }
   clusters.sort((x, y) => x.block - y.block || x.start - y.start);
   const mode = counts.field ? 'field' : counts.authorYear > Math.max(counts.bracket, counts.sup) ? 'author-year' : counts.sup > counts.bracket ? 'superscript' : counts.bracket ? 'bracket' : 'none';

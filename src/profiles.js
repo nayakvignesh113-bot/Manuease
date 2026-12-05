@@ -86,6 +86,23 @@ export function familyOf(parentSlug, title = '') {
   return 'generic';
 }
 
+// Journals with no CSL style of their own: pick the publisher family from Crossref's publisher name.
+export function familyFromPublisher(pub = '') {
+  const p = pub.toLowerCase();
+  if (/elsevier/.test(p)) return 'elsevier'; if (/mdpi/.test(p)) return 'mdpi'; if (/springer|nature|biomed central/.test(p)) return 'springer';
+  if (/ieee|institute of electrical/.test(p)) return 'ieee'; if (/asme|american society of mechanical/.test(p)) return 'asme'; if (/emerald/.test(p)) return 'emerald';
+  if (/taylor|informa|routledge/.test(p)) return 'tandf'; if (/sage/.test(p)) return 'sage'; if (/american chemical society/.test(p)) return 'acs';
+  if (/royal society of chemistry/.test(p)) return 'rsc'; if (/iop|institute of physics/.test(p)) return 'iop'; if (/frontiers/.test(p)) return 'frontiers';
+  return 'generic';
+}
+export function profileFromCrossrefJournal(j, cslOverride) {
+  const famKey = familyFromPublisher(j.publisher);
+  const fam = FAMILIES[famKey];
+  const csl = cslOverride || fam.over.csl || 'elsevier-with-titles';
+  const p = mergeProfile(mergeProfile(BASE, fam.over), { csl });
+  return { ...p, id: 'crossref:' + (j.ISSN || [j.title]).join(','), name: j.title, publisher: j.publisher, issn: (j.ISSN || []).join(' '), source: { status: 'publisher-default', note: `This journal has no citation style in the CSL project, so ManuEase uses “${csl}” (${fam.publisher || 'generic'} defaults). Check the journal's reference format and change the citation style below if it differs. Found in Crossref: ${j.title}, ${j.publisher}.` } };
+}
+
 export function profileFromIndexEntry(entry) {
   // entry: [title, slug, parent, fmt, issn]
   const [title, slug, parent, , issn] = entry;
